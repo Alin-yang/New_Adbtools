@@ -73,7 +73,10 @@ class FastTable(tk.Frame):
         self._fg = theme.color('fg') if theme else '#000000'
         self._dim = theme.color('fg_dim') if theme else '#888888'
         self._accent = theme.color('accent') if theme else '#2563EB'
-        self._hl_bg = theme.color('bg_side') if theme else '#F0F0F0'
+        # ⚠️ v5.4.14：选中底色用 **bg_active**（主色淡底）
+        #    原来用 bg_side（侧边栏底色）—— 在深色主题下和表格底色
+        #    bg_panel 明度几乎一样 → 选中了看不出来（用户反馈）。
+        self._hl_bg = theme.color('bg_active') if theme else '#E3EDFF'
         self._alert = theme.color('error') if theme else '#DC2626'
         self._line = theme.color('line') if theme else '#DDDDDD'
 
@@ -221,12 +224,33 @@ class FastTable(tk.Frame):
         for i in range(first, last):
             _key, cells = self._rows[i]
             y = i * self.ROW_H - top
-            if i == self._hl_index or i == self._alert_index:
+            is_hl = (i == self._hl_index)
+            is_alert = (i == self._alert_index)
+            if is_hl or is_alert:
+                # ⚠️ v5.4.14：**选中效果要一眼可辨**
+                #    原来只用 bg_side（侧边栏底色）画底色 ——
+                #    在深色主题下和表格底色 bg_panel 明度几乎一样，
+                #    选中了也看不出来（用户反馈「选中效果不明显」）。
+                #    现在加三重标识：**主色淡底 + 左侧主色条 + 上下边框**，
+                #    不依赖单一底色的明度差。
                 c.create_rectangle(0, y, vw, y + self.ROW_H,
                                    fill=self._hl_bg, outline='')
+                # 左侧主色实心条（和侧边栏选中态同一套视觉语言）
+                c.create_rectangle(0, y, 3, y + self.ROW_H,
+                                   fill=self._accent, outline='')
+                # 上下边框 → 轮廓清晰，滚动时也能定位
+                c.create_line(0, y, vw, y, fill=self._accent, width=1)
+                c.create_line(0, y + self.ROW_H, vw, y + self.ROW_H,
+                              fill=self._accent, width=1)
             cx = 4
             for (key, title, width, align), val in zip(self.columns, cells):
-                color = self._alert if i == self._alert_index else self._fg
+                # ⚠️ 选中行的文字用**主色** → 不看底色也知道选中了
+                if is_hl:
+                    color = self._accent
+                elif is_alert:
+                    color = self._alert
+                else:
+                    color = self._fg
                 text = str(val)
                 if align == 'r':
                     c.create_text(cx + width - 6, y + self.ROW_H / 2,
@@ -240,8 +264,9 @@ class FastTable(tk.Frame):
                     c.create_text(cx, y + self.ROW_H / 2, text=text,
                                   anchor='w', fill=color, font=self._font)
                 cx += width + 2
-            c.create_line(0, y + self.ROW_H, vw, y + self.ROW_H,
-                          fill=self._line, width=1)
+            if not (is_hl or is_alert):
+                c.create_line(0, y + self.ROW_H, vw, y + self.ROW_H,
+                              fill=self._line, width=1)
 
     # ------------------------------------------------------------------
     # 交互
@@ -331,7 +356,7 @@ class FastTable(tk.Frame):
             self._fg = self.theme.color('fg')
             self._dim = self.theme.color('fg_dim')
             self._accent = self.theme.color('accent')
-            self._hl_bg = self.theme.color('bg_side')
+            self._hl_bg = self.theme.color('bg_active')
             self._alert = self.theme.color('error')
             self._line = self.theme.color('line')
             self.configure(bg=self._bg)

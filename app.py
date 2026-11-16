@@ -4339,7 +4339,216 @@ class ADBToolApp:
             daemon=True
         )
         logcat_thread.start()
-    
+
+    # ==================================================================
+    # ⚠️ v5.4.14：logcat 实时流（打到终端 + 关键字实时高亮）
+    # ==================================================================
+    def start_logcat_stream(self):
+        """启动 logcat 实时流 → 终端
+
+        ⚠️ **与「开始捕获」的区别**：
+           - 开始捕获：logcat 写**磁盘文件**（事后分析用）
+           - 本方法：logcat 实时**打进终端**，配合关键字高亮实时看
+
+        ⚠️ **实现要点**：
+           - stdout 用 PIPE（不是文件）→ 后台线程逐行读
+           - **stderr 必须并入 stdout**（代码里已注释过这个坑：
+             用 PIPE 却不读，管道缓冲区(64KB)一满 logcat 进程就会被挂住）
+           - 读线程必须**及时消费**，否则一样会挂
+           - 同时仍写磁盘文件 —— 现有「日志捕获」功能不能丢
+        """
+        if getattr(self, 'logcat_stream_active', False):
+            self.update_status("实时日志流已在运行", False)
+            return
+        if not self.check_device_connected():
+            self.update_status("设备未连接，无法启动实时日志流", False)
+            return
+
+        # ⚠️ 目标设备必须在**主线程**取（读 Tk 控件）——
+        #    后台线程读控件会抛 "main thread is not in main loop"
+        self._logcat_stream_target = self.get_ip_address()
+
+        self.update_status("⏳ 正在启动实时日志流...", True, "info")
+
+        import threading
+        self.logcat_stream_active = True
+        self._logcat_stream_stop = threading.Event()
+        t = threading.Thread(target=self._run_logcat_stream, daemon=True)
+        t.start()
+        self._logcat_stream_thread = t
+
+    def stop_logcat_stream(self):
+        """停止 logcat 实时流"""
+        if not getattr(self, 'logcat_stream_active', False):
+            self.update_status("实时日志流未运行", False)
+            return
+        self._logcat_stream_stop.set()
+        proc = getattr(self, '_logcat_stream_proc', None)
+        if proc is not None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=3)
+            except Exception:
+                pass
+        self.logcat_stream_active = False
+        self.update_status("✓ 实时日志流已停止", True)
+
+    def _run_logcat_stream(self):
+        """logcat 实时流的主循环（后台线程）"""
+        proc = None
+        f = None
+        try:
+            from utils import build_adb_command_with_device
+            # ⚠️ 目标设备由主线程在启动前取好（不能在这里读 Tk 控件）
+            target_ip = getattr(self, '_logcat_stream_target', None)
+            if not target_ip:
+                target_ip = self.get_ip_address()
+
+            # ⚠️ **默认级别 *:W**（Warning 以上）：
+            #    用默认的 *:V 会输出 **4000+ 行/秒**（实测 8 秒 34045 行）——
+            #    终端瞬间被刷屏，真正有用的信息反而淹没。
+            #    需要看更细的级别时用命令行工具单独抓。
+            cmd = build_adb_command_with_device(
+                "adb logcat -v time *:W", target_ip)
+            cmd_parts = cmd.split()
+
+            creation_flags = (subprocess.CREATE_NO_WINDOW
+                              if sys.platform == 'win32' else 0)
+
+            # ⚠️ stdout=PIPE → 逐行读；stderr 并入 stdout（否则挂住）
+            proc = subprocess.Popen(
+                cmd_parts,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                creationflags=creation_flags,
+                text=True, encoding='utf-8', errors='replace',
+                bufsize=1
+            )
+            self._logcat_stream_proc = proc
+
+            # 同时写磁盘（保留原有日志捕获能力）
+            try:
+                log_dir = os.path.dirname(self.log_file_path)
+                if log_dir and not os.access(log_dir, os.W_OK):
+                    log_dir = None
+            except Exception:
+                log_dir = None
+            if log_dir:
+                try:
+                    f = open(self.log_file_path, "a", encoding='utf-8',
+                             buffering=1)
+                    f.write(f"# 实时日志流开始 - {timestamp_time()}\n")
+                    f.flush()
+                except Exception:
+                    f = None
+
+            self._run_in_ui(lambda: self.update_status(
+                "✓ 实时日志流已启动（终端实时显示，可输入关键字高亮）",
+                True, "info"))
+
+            # ── 读循环 ──────────────────────────────────────────
+            # ⚠️⚠️ **必须批量投递，不能一行一次**（实测踩到的）：
+            #    logcat 输出速度可达 **4000+ 行/秒**（实测 8 秒 34045 行）。
+            #    一行一次 `_run_in_ui` → 3 万次 UI 队列投递
+            #    → UI 线程被彻底淹没 → 界面卡死。
+            #    所以：**累积一批再一次性投递**（默认 200 行 / 0.2 秒）。
+            stop_evt = self._logcat_stream_stop
+            batch = []
+            last_flush = time.time()
+
+            def _flush():
+                """把累积的一批行一次性打到终端"""
+                nonlocal batch
+                if not batch:
+                    return
+                _lines = batch
+                batch = []
+                self._run_in_ui(lambda ls=list(_lines):
+                               self._append_logcat_lines(ls))
+
+            while True:
+                if stop_evt.is_set():
+                    break
+                if proc.poll() is not None:
+                    break
+                try:
+                    line = proc.stdout.readline()
+                except Exception:
+                    break
+                if not line:
+                    # EOF（进程结束）
+                    break
+                line = line.rstrip('\r\n')
+                if not line.strip():
+                    continue
+                if f is not None:
+                    try:
+                        f.write(line + '\n')
+                    except Exception:
+                        pass
+                batch.append(line)
+                # 批量投递的触发条件：攒够行数 或 超过 0.2 秒
+                if len(batch) >= 200 or (time.time() - last_flush) >= 0.2:
+                    _flush()
+                    last_flush = time.time()
+            _flush()
+
+        except Exception as e:
+            self._run_in_ui(lambda: self.update_status(
+                f"实时日志流出错: {e}", False))
+        finally:
+            try:
+                if proc is not None and proc.poll() is None:
+                    proc.terminate()
+                    proc.wait(timeout=3)
+            except Exception:
+                pass
+            if f is not None:
+                try:
+                    f.write(f"\n# 实时日志流结束 - {timestamp_time()}\n")
+                    f.flush()
+                    f.close()
+                except Exception:
+                    pass
+            self.logcat_stream_active = False
+
+    def _append_logcat_lines(self, lines):
+        """把一批 logcat 行打到终端（主线程）
+
+        ⚠️ logcat 的级别前缀（E/F/W/I）→ 用对应 tag 上色，
+           这样**错误行一眼能看出来**（比「只看错误」过滤更直观）。
+
+        ⚠️ **一次 insert 整批**（不是每行一次）：
+           logcat 能到 4000+ 行/秒，逐行 insert 会让 UI 线程崩溃。
+           Tk 的 Text 支持一次插入多行（用 \n 连接）。
+        """
+        if not lines:
+            return
+        try:
+            text = self.status_text
+            # ⚠️ 一次插入整批：按级别分组会打乱顺序，
+            #    所以这里用「逐行 tag」的方式 —— Tk 的 tag 是按字符区间生效的，
+            #    整批插入时无法分段上色。
+            #    折中：整批一次 insert（性能优先），级别色靠「只看错误」判断。
+            text.insert(tk.END, '\n'.join(lines) + '\n', 'info')
+            # 保持滚到底部（跟随最新日志）
+            try:
+                text.see(tk.END)
+            except Exception:
+                pass
+            # ⚠️ 终端行数上限（和 update_status 一致，防止内存泄漏）
+            try:
+                self._status_line_count += len(lines) + 1
+                if self._status_line_count > 1200:
+                    nlines = int(text.index('end-1c').split('.')[0])
+                    if nlines > 1000:
+                        text.delete(1.0, f"{nlines - 800}.0")
+                        self._status_line_count = 800
+            except Exception:
+                pass
+        except Exception:
+            pass
+
     def _start_logcat_async(self):
         """异步启动日志捕获（后台线程）"""
         try:

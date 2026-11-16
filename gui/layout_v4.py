@@ -950,6 +950,14 @@ class LayoutV4:
             ("清除缓存", "log_clear", "secondary"),
         ])
 
+        # ⚠️ v5.4.14：**logcat 实时流** → 终端
+        #    「开始捕获」只写磁盘文件；这个把 logcat 实时打进终端，
+        #    配合搜索框的关键字高亮 → 边跑边筛。
+        self._btn_row(content2, [
+            ("实时日志流", "start_logcat_stream", "primary"),
+            ("停止实时流", "stop_logcat_stream", "danger"),
+        ])
+
         # ── 导出分析 ──────────────────────────────────────────
         _wrap3, content3 = self._section(body, "导出与分析")
 
@@ -1620,7 +1628,10 @@ class LayoutV4:
         search.pack_propagate(False)
         self.theme.register(search, 'side')
 
-        self._label(search, text="搜索", fg_key='fg_dim', bg_key='bg_side', font=(FONT_UI, FS_SM)).pack(side=tk.LEFT, padx=(0, 6))
+        # ⚠️ v5.4.14：文案从「搜索」改成「关键字」——
+        #    行为从「按回车查找」变成「**实时高亮**」，文案要跟着变
+        self._label(search, text="关键字", fg_key='fg_dim', bg_key='bg_side',
+                    font=(FONT_UI, FS_SM)).pack(side=tk.LEFT, padx=(0, 6))
 
         self.app.log_search_var = tk.StringVar()
         self.app.log_search_entry = ttk.Entry(
@@ -1659,21 +1670,55 @@ class LayoutV4:
 
         self.theme.register(self.app.status_text, 'terminal')
 
-        # ── 底部：过滤 + 进度条 ────────────────────────────────
-        foot = tk.Frame(self.terminal, bg=self.theme.color('bg_side'), height=30)
+        # ⚠️ v5.4.14：初始化日志关键字实时高亮器
+        #    （装 insert 拦截器 → 所有日志写入自动参与高亮，
+        #      包括 logcat 实时流进来的行）
+        self._init_log_highlighter()
+
+        # ── 底部：复选框 + 导出复制（**两行**）────────────────────
+        # ⚠️ v5.4.14：终端只有 **300px** 宽（实测），
+        #    4 个控件挤一行会把「复制」按钮挤掉 →
+        #    改成两行：第 1 行复选框，第 2 行按钮。
+        foot = tk.Frame(self.terminal, bg=self.theme.color('bg_side'), height=56)
         foot.pack(fill=tk.X, padx=10, pady=(6, 8))
         foot.pack_propagate(False)
         self.theme.register(foot, 'side')
 
+        # 第 1 行：复选框
+        foot_row1 = tk.Frame(foot, bg=self.theme.color('bg_side'))
+        foot_row1.pack(fill=tk.X)
+        self.theme.register(foot_row1, 'side')
+
+        # ⚠️ v5.4.14：**实时高亮开关**（底部主位）
+        #    开着 = 输入关键字即时高亮所有命中，
+        #    且 logcat 实时流进来的**新行也会自动高亮**
+        self.app.log_highlight_var = tk.BooleanVar(value=True)
+        cb_hl = ttk.Checkbutton(
+            foot_row1, text="实时高亮", variable=self.app.log_highlight_var,
+            command=self._toggle_live_highlight, style='App.TCheckbutton')
+        cb_hl.pack(side=tk.LEFT)
+
+        # ⚠️ v5.4.14：「只看错误」放底部（次要位置）——
+        #    用户反馈「错误感觉用的很少」→ 主视觉位让给关键字实时高亮。
+        #    **功能保留**（不删），只是不再独占一行。
+        #    （不能放搜索栏 —— 那里宽度不够，实测被挤掉了）
         self.app.log_error_only_var = tk.BooleanVar(value=False)
         cb = ttk.Checkbutton(
-            foot, text="只看错误", variable=self.app.log_error_only_var,
+            foot_row1, text="只看错误", variable=self.app.log_error_only_var,
             command=self._toggle_error_only, style='App.TCheckbutton')
-        cb.pack(side=tk.LEFT)
+        cb.pack(side=tk.LEFT, padx=(12, 0))
+        self._attach_tip(cb,
+                         "只显示错误行（logcat 的 E/ F/ 级别 + 错误关键字）\n"
+                         "可与关键字高亮同时使用")
 
-        # ⚠️ 用紧凑样式：终端只有 340px 宽，Action.TButton 的 padding 会把
+        # 第 2 行：导出 / 复制
+        foot_row2 = tk.Frame(foot, bg=self.theme.color('bg_side'))
+        foot_row2.pack(fill=tk.X, pady=(3, 0))
+        self.theme.register(foot_row2, 'side')
+
+        # ⚠️ 用紧凑样式：终端只有 300px 宽，Action.TButton 的 padding 会把
         #    按钮文字挤掉。
-        _btn_export = ttk.Button(foot, text="导出", command=self._export_log,
+        _btn_export = ttk.Button(foot_row2, text="导出", command=self._export_log,
                                  style='Compact.TButton')
         _btn_export.pack(side=tk.RIGHT, padx=(6, 0))
         # ⚠️ v5.4.8：导出/复制**跟着「只看错误」过滤** ——
@@ -1682,7 +1727,7 @@ class LayoutV4:
                          "导出终端内容到文件\\n"
                          "勾选「只看错误」时只导出错误行")
 
-        _btn_copy = ttk.Button(foot, text="复制", command=self._copy_all_output,
+        _btn_copy = ttk.Button(foot_row2, text="复制", command=self._copy_all_output,
                                style='Compact.TButton')
         _btn_copy.pack(side=tk.RIGHT)
         self._attach_tip(_btn_copy,
@@ -1766,77 +1811,128 @@ class LayoutV4:
         self._attach_tip(btn, tooltip)
         return btn
 
-    def _search_log(self):
-        """在终端输出里查找关键字并高亮全部命中"""
-        keyword = (self.app.log_search_var.get() or '').strip()
-        if not keyword:
-            self._clear_search()
+    # ------------------------------------------------------------------
+    # ⚠️ v5.4.14：兼容层 —— 旧的搜索状态属性映射到新的高亮器
+    # ------------------------------------------------------------------
+    # 之前搜索是 `self._search_hits` / `self._search_index` 两个属性，
+    # 现在逻辑搬到了 LogHighlighter 里。
+    # 但**已有测试和可能的外部代码**会访问这两个属性
+    # （tests/test_layout_v4.py、tests/test_log_search.py），
+    # 所以保留为 property，读操作自动映射。
+    @property
+    def _search_hits(self):
+        """命中的位置列表（兼容旧接口 → LogHighlighter.hits）"""
+        hl = getattr(self, '_log_hl', None)
+        return hl.hits if hl is not None else []
+
+    @property
+    def _search_index(self):
+        """当前命中的下标（兼容旧接口 → LogHighlighter.hit_index）"""
+        hl = getattr(self, '_log_hl', None)
+        return hl.hit_index if hl is not None else 0
+
+    # ------------------------------------------------------------------
+    # 日志关键字实时高亮（v5.4.14）
+    # ------------------------------------------------------------------
+    def _init_log_highlighter(self):
+        """初始化日志高亮器（装 insert 拦截器）
+
+        ⚠️ **用拦截器而不是改 29 处 insert 调用点**：
+           app.py 里有 29 处直接 `status_text.insert(...)`，
+           全改风险太大（漏一处就漏日志）→ 包装 insert 方法，
+           所有写入自动经过统一处理。
+        """
+        from gui.log_filter import LogHighlighter
+        self._log_hl = LogHighlighter(self.app.status_text, self.theme)
+        self._log_hl.install()
+        self._log_hl.on_hits_changed = self._on_log_hits_changed
+        # 关键字输入 → 实时高亮（150ms 防抖，避免每个字符都全量重扫）
+        self._log_hl_debounce_id = None
+        self.app.log_search_var.trace_add(
+            'write', lambda *a: self._schedule_log_rescan())
+
+    def _schedule_log_rescan(self):
+        """关键字变化 → 防抖后重扫"""
+        if getattr(self, '_log_hl_debounce_id', None):
+            try:
+                self.root_frame.after_cancel(self._log_hl_debounce_id)
+            except Exception:
+                pass
+        self._log_hl_debounce_id = self.root_frame.after(
+            150, self._apply_log_keyword)
+
+    def _apply_log_keyword(self):
+        """应用当前关键字（重扫 + 更新计数）"""
+        self._log_hl_debounce_id = None
+        hl = getattr(self, '_log_hl', None)
+        if hl is None:
             return
+        keyword = (self.app.log_search_var.get() or '').strip()
+        hl.set_keyword(keyword)
 
-        text = self.app.status_text
-        text.tag_remove("search_hit", "1.0", tk.END)
-        text.tag_remove("search_hit_current", "1.0", tk.END)
-
-        hits = []
-        start = "1.0"
-        while True:
-            pos = text.search(keyword, start, stopindex=tk.END, nocase=True)
-            if not pos:
-                break
-            end = f"{pos}+{len(keyword)}c"
-            hits.append((pos, end))
-            text.tag_add("search_hit", pos, end)
-            start = end
-            if len(hits) > 5000:
-                break
-
-        self._search_hits = hits
-        self._search_index = 0
-
-        if hits:
-            text.tag_add("search_hit_current", *hits[0])
-            text.see(hits[0][0])
+    def _on_log_hits_changed(self, count):
+        """命中数变化 → 更新计数显示"""
+        if not hasattr(self.app, 'log_search_count'):
+            return
+        hl = getattr(self, '_log_hl', None)
+        if hl is None or not hl.keyword:
+            self.app.log_search_count.configure(text="")
+            return
+        if count:
             self.app.log_search_count.configure(
-                text=f"{len(hits)} 处命中", fg=self.theme.color('accent'))
+                text=f"{count} 处命中", fg=self.theme.color('accent'))
         else:
             self.app.log_search_count.configure(
                 text="无匹配", fg=self.theme.color('error'))
 
-    def _search_log_next(self):
-        hits = getattr(self, '_search_hits', [])
-        if not hits:
-            self._search_log()
+    def _toggle_live_highlight(self):
+        """实时高亮开关（v5.4.14）
+
+        ⚠️ 关闭 = 不做实时高亮（只保留回车手动查找的行为）
+        """
+        on = self.app.log_highlight_var.get()
+        hl = getattr(self, '_log_hl', None)
+        if hl is None:
             return
-        self._search_index = (self._search_index + 1) % len(hits)
-        self._goto_hit()
+        hl.enabled = on
+        if on:
+            # 开启 → 立刻应用当前关键字
+            self._apply_log_keyword()
+        else:
+            hl.set_keyword('')
+            if hasattr(self.app, 'log_search_count'):
+                self.app.log_search_count.configure(text="")
+
+    def _search_log(self):
+        """立即应用关键字（回车触发）"""
+        self._apply_log_keyword()
+
+    def _search_log_next(self):
+        hl = getattr(self, '_log_hl', None)
+        if hl is None:
+            return
+        idx = hl.goto_hit(1)
+        if idx is not None and hasattr(self.app, 'log_search_count'):
+            self.app.log_search_count.configure(
+                text=hl.current_hit_text(), fg=self.theme.color('accent'))
 
     def _search_log_prev(self):
-        hits = getattr(self, '_search_hits', [])
-        if not hits:
-            self._search_log()
+        hl = getattr(self, '_log_hl', None)
+        if hl is None:
             return
-        self._search_index = (self._search_index - 1) % len(hits)
-        self._goto_hit()
+        idx = hl.goto_hit(-1)
+        if idx is not None and hasattr(self.app, 'log_search_count'):
+            self.app.log_search_count.configure(
+                text=hl.current_hit_text(), fg=self.theme.color('accent'))
 
     def _goto_hit(self):
-        hits = getattr(self, '_search_hits', [])
-        if not hits:
-            return
-        text = self.app.status_text
-        text.tag_remove("search_hit_current", "1.0", tk.END)
-        pos, end = hits[self._search_index]
-        text.tag_add("search_hit_current", pos, end)
-        text.see(pos)
-        self.app.log_search_count.configure(
-            text=f"{self._search_index + 1}/{len(hits)}",
-            fg=self.theme.color('accent'))
+        """兼容旧调用点"""
+        self._search_log_next()
 
     def _clear_search(self):
-        if hasattr(self.app, 'status_text'):
-            self.app.status_text.tag_remove("search_hit", "1.0", tk.END)
-            self.app.status_text.tag_remove("search_hit_current", "1.0", tk.END)
-        self._search_hits = []
-        self._search_index = 0
+        hl = getattr(self, '_log_hl', None)
+        if hl is not None:
+            hl.set_keyword('')
         if hasattr(self.app, 'log_search_var'):
             self.app.log_search_var.set("")
         if hasattr(self.app, 'log_search_count'):

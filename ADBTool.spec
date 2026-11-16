@@ -84,6 +84,8 @@ a = Analysis(
         #    PyInstaller 静态分析抓不到 → 必须显式列出
         'modules.pkg_manager',
         'gui.pkg_manager_window',
+        # ⚠️ v5.4.14 日志关键字实时高亮（insert 拦截器）
+        'gui.log_filter',
     ],
     hookspath=[],
     hooksconfig={},

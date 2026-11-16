@@ -86,6 +86,7 @@ a = Analysis(
         # ⚠️ v5.4.13 包管理（与 ADBTool.spec 保持一致）
         'modules.pkg_manager',
         'gui.pkg_manager_window',
+        'gui.log_filter',
     ],
     hookspath=[],
     hooksconfig={},
