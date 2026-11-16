@@ -2466,15 +2466,74 @@ class ADBToolApp:
         if ok:
             file_size = format_file_size(apk_size)
             apk_name = os.path.basename(apk_path)
+            # ⚠️ v5.4.13：装后体检要用包名（从 APK 里解析）
+            try:
+                package_name = extract_package_name_from_apk(apk_path)
+            except Exception:
+                package_name = None
             self._update_install_status(message)
-            self._update_status_safe(
-                f"安装完成\n文件: {apk_name}\n大小: {file_size}\n"
-                f"目标设备: {target_ip if target_ip else '未知'}",
-                True
-            )
+            # ⚠️ v5.4.13：**装后体检** ——
+            #    `adb install` 返回 Success **不代表用户能看到这个应用**
+            #    （真机实测：user 0 的卸载标记没清 → 列表里没有、打不开）
+            #    ⚠️ 体检失败**绝不能让安装流程崩溃** —— 用 try 兜住。
+            try:
+                _check = self._post_install_visibility_check(
+                    package_name, target_ip)
+            except Exception as _e:
+                _check = ''
+                logging.debug(f"[安装] 装后体检异常（忽略）: {_e}")
+            if _check:
+                # 体检不通过 → 明确告知，并引导点「修复可见性」
+                self._update_install_status("正在核对应用可见性...")
+                self._update_status_safe(
+                    f"安装完成\n文件: {apk_name}\n大小: {file_size}\n"
+                    f"目标设备: {target_ip if target_ip else '未知'}\n\n"
+                    f"{_check}", True)
+            else:
+                self._update_status_safe(
+                    f"安装完成\n文件: {apk_name}\n大小: {file_size}\n"
+                    f"目标设备: {target_ip if target_ip else '未知'}",
+                    True
+                )
         else:
             self._update_install_status(message)
             self._update_status_safe(f"安装失败\n{message}", False)
+
+    def _post_install_visibility_check(self, package_name: Optional[str],
+                                       target_ip: str = None) -> str:
+        """安装完成后体检：确认应用对当前用户**真的可见**
+
+        ⚠️ **v5.4.13 新增** —— 治「装成功但列表里没有」。
+
+        真机实测（XGIMI TV / Android 8.0）：
+          1. `pm uninstall --user 0 <pkg>` → 标记 user 0 未安装
+          2. `adb install -r <apk>` → 返回 **Success**
+             codePath 变成 /data/app/...，flags 多了 UPDATED_SYSTEM_APP
+          3. **但 `installed` 仍是 false** → 不在应用列表、launcher 解析不到
+             → 用户看到「装成功了」，实际列表里没有、也打不开
+
+        根因：卸载标记在 /data/system/users/0/package-restrictions.xml，
+        `adb install` 不会清它（PM 视角是「更新已有应用」）。
+
+        ⚠️ 与 `verify_install_result` 的分工：
+           那个查 **versionCode**（装没装上），这个查 **user 0 可见性**
+           （装上了但用户能不能用）—— **两个都要查，缺一不可**。
+
+        Returns:
+            体检提示文字（正常时为空串）
+        """
+        if not package_name:
+            return ''
+        try:
+            from modules import pkg_manager as PM
+            visible, detail, need_fix = PM.post_install_check(
+                package_name, target_ip)
+        except Exception:
+            # 体检失败**不该让安装失败**（安装本身可能确实成功了）
+            return ''
+        if visible:
+            return ''
+        return detail
 
     def _install_with_retry(self, apk_path, apk_size, target_ip):
         """安装主流程：优先 push + pm install（真实进度），失败回退 adb install
@@ -3224,32 +3283,167 @@ class ADBToolApp:
 
     @require_device_connected
     def uninstall(self):
-        """卸载应用(带确认对话框)"""
+        """卸载应用（自动分派系统应用 / 第三方应用）
+
+        ⚠️ **v5.4.13 重写**（真机实测发现旧实现有两个严重问题）：
+
+        ① 旧实现用 `adb uninstall` → 对**系统应用直接失败**
+           （`Failure [DELETE_FAILED_INTERNAL_ERROR]`），
+           但旧代码只看「命令有没有执行成功」→ **误报卸载成功**，
+           用户以为卸了，其实什么也没发生。
+
+        ② 系统应用**必须**用 `pm uninstall --user 0`
+           （Android 官方支持的方式：只对当前用户卸载，APK 留在 /system，
+           随时可恢复，不需要 root）。
+
+        ③ 卸载后**必须复查** installed 状态 —— 不符预期就报失败，
+           不能只看命令输出（和 v5.4.9 连接判定、v5.4.11 基线保存同类）。
+        """
         pkg_name = self.get_package_name_from_input()
         if not pkg_name:
             self.update_status("请输入包名", False)
             return
 
-        # 显示确认对话框
-        result = messagebox.askyesno(
-            "确认卸载",
-            f"您确定要卸载应用吗？\n\n包名: {pkg_name}\n\n注意：卸载后应用数据将被永久删除。",
-            icon="warning"
-        )
-        
-        if result:
-            def _work():
-                output, success = self.run_adb_with_target(f"adb uninstall {pkg_name}")
-                if success:
-                    # 清除包信息缓存
-                    cache_manager.package_cache.delete(f"package_{pkg_name}")
-                    # 保存包名到历史记录（会操作 Tk，必须回主线程）
-                    self._run_in_ui(lambda: self._save_pkg_to_history(pkg_name))
-                self._update_status_safe(output, success)
+        # ── 危险应用检查（系统应用里有些卸了会让设备变砖）──────
+        from modules.pkg_manager import is_dangerous_package
+        danger = is_dangerous_package(pkg_name)
 
-            self.run_in_background(_work)
+        msg = (f"确定要卸载应用吗？\n\n包名: {pkg_name}")
+        if danger:
+            msg += ("\n\n⚠️ 高危警告\n"
+                    "这是系统核心组件，卸载后可能导致：\n"
+                    "  · 桌面无法进入 / 状态栏消失\n"
+                    "  · 无法安装其他应用 / 输入法不可用\n"
+                    "  · 设备需要恢复出厂设置才能修复\n\n"
+                    "确定继续吗？")
         else:
+            msg += "\n\n注意：卸载后应用数据将被永久删除。"
+        if danger:
+            result = messagebox.askyesno("⚠️ 确认卸载（高危）", msg,
+                                         icon="warning")
+        else:
+            result = messagebox.askyesno("确认卸载", msg, icon="warning")
+
+        if not result:
             self.update_status("已取消卸载操作", True)
+            return
+
+        # 目标设备必须在主线程取（读 Tk 控件）
+        target_ip = self.get_ip_address()
+
+        def _work():
+            from modules import pkg_manager as PM
+            try:
+                ok, detail = PM.uninstall_package(pkg_name, target_ip)
+            except Exception as e:
+                self._update_status_safe(f'卸载失败: {e}', False)
+                return
+
+            if ok:
+                # 清除包信息缓存
+                cache_manager.package_cache.delete(f"package_{pkg_name}")
+                # 保存包名到历史记录（会操作 Tk，必须回主线程）
+                self._run_in_ui(lambda: self._save_pkg_to_history(pkg_name))
+            self._update_status_safe(f'✓ {detail}', ok)
+
+        self.run_in_background(_work)
+
+    @require_device_connected
+    def open_package_manager(self):
+        """打开应用管理窗口（v5.4.13 新增）
+
+        ⚠️ 解决「预装应用（系统应用）遥控器删不掉」的问题：
+           系统应用要用 `pm uninstall --user 0` 才能对当前用户卸载，
+           而且卸载后还能随时恢复（APK 留在系统分区）。
+
+        同时提供「修复可见性」—— 治「装成功但应用列表里没有」。
+        """
+        try:
+            from gui.pkg_manager_window import PackageManagerWindow
+        except Exception as e:
+            self.update_status(f"打开应用管理失败: {e}", False)
+            return
+
+        # 已有窗口就置顶，不再开第二个
+        existing = getattr(self, '_pkg_manager_window', None)
+        if existing is not None:
+            try:
+                if existing.win.winfo_exists():
+                    existing.win.lift()
+                    existing.win.focus_force()
+                    return
+            except Exception:
+                pass
+
+        try:
+            self._pkg_manager_window = PackageManagerWindow(self)
+        except Exception as e:
+            self.update_status(f"打开应用管理失败: {e}", False)
+
+    @require_device_connected
+    def restore_package(self):
+        """恢复一个「用户态卸载」的包（install-existing）
+
+        ⚠️ **v5.4.13 新增**：系统应用被 `pm uninstall --user 0` 卸载后
+           它的 APK 还在系统分区，可以用这条命令恢复。
+
+           治的病：**「装成功但应用列表里没有」** ——
+           APK 装进去了，但 user 0 的卸载标记没清 → 不显示、打不开。
+
+        ⚠️ Android 8.0 的 `pm` 没有 `install-existing` 子命令，
+           必须走 `cmd package install-existing`（模块里按 SDK 自动选）。
+        """
+        pkg_name = self.get_package_name_from_input()
+        if not pkg_name:
+            self.update_status("请输入包名", False)
+            return
+
+        target_ip = self.get_ip_address()
+
+        def _work():
+            from modules import pkg_manager as PM
+            try:
+                ok, detail = PM.install_existing(pkg_name, target_ip)
+            except Exception as e:
+                self._update_status_safe(f'恢复失败: {e}', False)
+                return
+            if ok:
+                cache_manager.package_cache.delete(f"package_{pkg_name}")
+            self._update_status_safe(f'✓ {detail}' if ok else detail, ok)
+
+        self.run_in_background(_work)
+
+    @require_device_connected
+    def fix_package_visibility(self):
+        """修复「APK 已安装但对当前用户(user 0)未安装」
+
+        ⚠️ **v5.4.13 新增** —— 直接治用户报的那个现象：
+           `adb install -r` 返回 Success，但应用列表里没有、也打不开。
+
+           根因：`pm uninstall --user 0` 在
+           /data/system/users/0/package-restrictions.xml 留了卸载标记，
+           `adb install` 不会清它（PM 视角是"更新已有应用"）。
+           → 用 `install-existing --user 0` 把标记清掉。
+        """
+        pkg_name = self.get_package_name_from_input()
+        if not pkg_name:
+            self.update_status("请输入包名", False)
+            return
+
+        target_ip = self.get_ip_address()
+
+        def _work():
+            from modules import pkg_manager as PM
+            try:
+                ok, detail = PM.fix_user0_visibility(pkg_name, target_ip)
+            except Exception as e:
+                self._update_status_safe(f'修复失败: {e}', False)
+                return
+            if ok:
+                cache_manager.package_cache.delete(f"package_{pkg_name}")
+            self._update_status_safe(f'✓ {detail}' if ok else detail, ok)
+
+        self.run_in_background(_work)
 
     @require_device_connected
     def package_list(self):

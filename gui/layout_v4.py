@@ -1038,6 +1038,15 @@ class LayoutV4:
             ("工厂菜单", "open_factory_menu", "secondary"),
         ])
 
+        # ⚠️ v5.4.13：新增「应用管理」入口
+        #    预装应用（系统应用）遥控器删不掉，只能用
+        #    `pm uninstall --user 0` 对当前用户卸载。
+        #    窗口里还提供「恢复安装」和「修复可见性」
+        #    （治「装成功但应用列表里没有」）。
+        self._btn_row(content3, [
+            ("应用管理", "open_package_manager", "primary"),
+        ])
+
         # ── 文本输入 ──────────────────────────────────────────
         _wrap4, content4 = self._section(body, "文本输入", "仅支持 ASCII，中文需 ADBKeyBoard")
 

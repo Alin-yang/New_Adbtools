@@ -87,7 +87,9 @@ def make_stub():
                  '_install_with_retry', '_install_via_push_pm', '_run_pm_install',
                  '_run_adb_capture', '_install_via_adb_install', '_run_install_with_progress',
                  '_check_remote_file_readable', '_remote_size', '_remote_file_ready',
-                 '_install_on_device'):
+                 '_install_on_device',
+                 # ⚠️ v5.4.13：装后可见性体检（安装成功路径会调它）
+                 '_post_install_visibility_check'):
         setattr(s, name, getattr(appmod.ADBToolApp, name).__get__(s))
     s._kill_process = appmod.ADBToolApp.__dict__['_kill_process'].__func__
     # 静态方法要单独绑定（不是实例方法，__get__ 会拿到函数本身）

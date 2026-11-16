@@ -54,6 +54,8 @@ a = Analysis(
         'modules.log_analyzer',
         'gui.log_analysis_window',
         'gui.fast_table',
+        'modules.pkg_manager',
+        'gui.pkg_manager_window',
     ],
     hookspath=[],
     hooksconfig={},

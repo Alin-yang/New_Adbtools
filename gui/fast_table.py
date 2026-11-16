@@ -47,17 +47,19 @@ class FastTable(tk.Frame):
     HEADER_H = 20       # 表头高
 
     def __init__(self, parent, columns, theme=None, on_sort=None,
-                 font_family=FONT_MONO, font_size=None):
+                 font_family=FONT_MONO, font_size=None, on_select=None):
         """
         Args:
             columns: [(key, 标题, 宽度px, 对齐), ...]  align: 'l'/'r'/'c'
             theme:   ThemeManager（用于配色）
             on_sort: 表头点击回调 (key, reverse)
+            on_select: 行点击回调 (key) —— v5.4.13 新增
         """
         super().__init__(parent, bg=theme.color('bg_panel') if theme
                          else '#FFFFFF')
         self.theme = theme
         self.on_sort = on_sort
+        self.on_select = on_select
         self.columns = list(columns)
         self._sort_key = None
         self._sort_rev = False
@@ -309,6 +311,14 @@ class FastTable(tk.Frame):
         if 0 <= idx < len(self._rows):
             self._hl_index = idx
             self._redraw()
+            # ⚠️ v5.4.13：通知外部「选中了哪一行」
+            #    （应用管理窗口靠它更新选中信息）
+            if self.on_select:
+                try:
+                    key = self._rows[idx][0]
+                    self.on_select(key)
+                except Exception:
+                    pass
 
     # ------------------------------------------------------------------
     def refresh_theme(self):

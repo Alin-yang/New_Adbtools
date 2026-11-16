@@ -83,6 +83,9 @@ a = Analysis(
         'gui.log_analysis_window',
         # ⚠️ v5.4.11 性能页虚拟化表格（与 ADBTool.spec 保持一致）
         'gui.fast_table',
+        # ⚠️ v5.4.13 包管理（与 ADBTool.spec 保持一致）
+        'modules.pkg_manager',
+        'gui.pkg_manager_window',
     ],
     hookspath=[],
     hooksconfig={},

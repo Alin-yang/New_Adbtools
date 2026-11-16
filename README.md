@@ -685,7 +685,96 @@ adb shell am broadcast -a ADB_INPUT_TEXT --es msg "你好"
 
 ## 十、版本历史
 
-### v5.4.12（当前版本）—— 修复「底部固定区跨页面残留」
+### v5.4.13（当前版本）—— 预装应用卸载 + 「装成功但不出现」修复
+
+用户在 XGIMI TV（Android 8.0 / SDK 26）上实测发现的两个问题：
+① **预装应用（系统应用）遥控器删不掉** —— 设置里只有「停用/卸载更新」；
+② **`adb install -r` 返回 Success，但应用列表里没有、也打不开**。
+
+#### 一、为什么「装成功却不出现」
+
+Android 有**两套卸载语义**，系统应用尤其特殊：
+
+| 命令 | 第三方应用 | 系统应用（预装） |
+|---|---|---|
+| `adb uninstall <pkg>` | 真删 APK | ❌ `DELETE_FAILED_INTERNAL_ERROR` |
+| `pm uninstall --user 0 <pkg>` | 真删 APK | ✅ Success（只标记 user0 未安装，APK 留在 /system） |
+
+**实测复现的完整链路**（`com.xgimi.upgrade`，13MB 系统 APK）：
+
+| 步骤 | `adb install` 返回 | `installed` | `pm list` 有 | launcher 能解析 |
+|---|---|---|---|---|
+| 卸载前 | — | true | ✓ | ✓ |
+| `pm uninstall --user 0` 后 | — | **false** | ✗ | ✗ |
+| `adb install -r` 后 | **Success** | **仍是 false** | **✗** | **✗** ← 假象 |
+| `install-existing --user 0` 后 | — | true | ✓ | ✓ |
+
+**决定性证据**：`adb install -r` 后 `codePath` 从 `/vendor/priv-app/...`
+变成了 `/data/app/...`，`flags` 多了 `UPDATED_SYSTEM_APP`
+—— APK 确实装进去了，但 **user 0 的卸载标记没被清除**
+（标记在 `/data/system/users/0/package-restrictions.xml`，
+`adb install` 不会碰它，因为 PM 视角是「更新已有应用」）。
+
+#### 二、顺带发现一个既有缺陷
+
+旧的「卸载应用」用 `adb uninstall`，对系统应用**直接失败**，
+但代码只看「命令有没有执行成功」→ **误报卸载成功**，用户以为卸了其实没卸。
+
+#### 三、新增能力
+
+**① 应用管理窗口**（设备控制页 → 系统操作 → 「应用管理」）
+- 列表用 `pm list packages -u` 拉取，**标注状态**：
+  `已安装` / `已安装(系统应用)` / `已安装(系统应用更新版)` / `已卸载(仅用户态)`
+- 过滤：全部 / 已安装 / 已卸载 / 系统应用 + 包名搜索
+
+**② 卸载（自动分派）**
+```
+查包属性 → 系统应用? → pm uninstall --user 0（只对当前用户，APK 保留可恢复）
+           → 第三方?   → adb uninstall（真删）
+卸载后★复查 installed 状态 → 不符预期报失败，不报"成功"
+```
+- **危险包名黑名单**（launcher / systemui / settings / inputmethod /
+  packageinstaller / bootwizard …）→ 二次确认 + 高危警告
+  （不硬性阻止 —— 用户有权限，工具不该替用户做决定，但必须说清风险）
+
+**③ 恢复安装**（`install-existing`）
+- ⚠️ **按 SDK 版本选命令**：Android 8.0 的 `pm` **没有** `install-existing`
+  子命令，必须走 `cmd package install-existing --user 0`
+- ⚠️ **恢复的是系统分区里的原版，不是更新版**（实测）：
+  恢复后 versionName 从 14.4.0 **退回 10.8.0**，且 /data/app 的新版被清掉
+  → 提示语里明确告知「如需新版请重新安装 APK」
+
+**④ 修复可见性** —— 一键治「装成功但不出现」
+
+**⑤ 装后体检**（治本）
+安装成功路径末尾自动检查 `installed` 状态：
+- true → 正常报成功
+- **false → 明确告知**「APK 已安装但对 user 0 未安装，不会出现在应用列表」，
+  并给出解决路径（点「修复可见性」）
+
+> 与已有的 `verify_install_result` 分工：那个查 **versionCode**（装没装上），
+> 这个查 **user 0 可见性**（装上了但用户能不能用）—— **两个都要查**。
+
+#### 四、新增防回归测试（check.bat 20 → 21 步）
+
+`tests/test_pkg_manager.py`（54 条），用**真机抓到的原始 dumpsys 输出**守护：
+- 四种 dumpsys 形态的 `installed` 解析（系统/第三方/已卸载/★更新版但未装）
+- `UPDATED_SYSTEM_APP` 也算系统应用
+- 批量查询能标出「已卸载(仅用户态)」
+- 危险包名单命中/不命中
+- **AST 精确检查**：`uninstall` 里不再直接调 `adb uninstall`
+- 安装成功路径**必须**调用装后体检
+- `install-existing` 必须按 SDK 分版本
+- 卸载后**必须复查** installed（不只看命令输出）
+
+#### 五、验证
+
+- check.bat 21 步全过，exit=0
+- 真机端到端：**完整复现「装成功但不出现」** → 体检准确报出 →
+  一键修复 → `installed=true` 恢复正常
+- 系统应用卸载 → 恢复全链路通过
+
+### v5.4.12 —— 修复「底部固定区跨页面残留」
 
 用户反馈：**「性能监控和投屏和脚本执行全都是采样明细了」**。
 
@@ -1505,4 +1594,4 @@ GitHub：https://github.com/Alin-yang/New_Adbtools
 ---
 
 **最后更新**: 2026-11-05
-**文档版本**: v5.4.12
+**文档版本**: v5.4.13

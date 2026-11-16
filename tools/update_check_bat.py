@@ -31,6 +31,7 @@ STEPS = [
     ('整机 CPU 忙碌率公式回归', 'test_perf_cpu_formula.py'),
     ('性能报告与图表回归', 'test_perf_report_chart.py'),
     ('性能页滚动与基线保存回归', 'test_perf_scroll_baseline.py'),
+    ('包管理与可见性修复回归', 'test_pkg_manager.py'),
     ('性能基线入口回归', 'test_perf_baseline_entry.py'),
     ('终端搜索功能测试', 'test_log_search.py'),
     ('终端导出跟随过滤', 'test_log_export_filter.py'),

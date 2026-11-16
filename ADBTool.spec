@@ -79,6 +79,11 @@ a = Analysis(
         'gui.log_analysis_window',
         # ⚠️ v5.4.11 性能页虚拟化表格（Canvas 绘制，滚动不重绘全表）
         'gui.fast_table',
+        # ⚠️ v5.4.13 包管理（应用卸载/恢复/可见性修复 + 应用管理窗口）
+        #    app.py 里是**函数体内** import（延迟加载），
+        #    PyInstaller 静态分析抓不到 → 必须显式列出
+        'modules.pkg_manager',
+        'gui.pkg_manager_window',
     ],
     hookspath=[],
     hooksconfig={},
