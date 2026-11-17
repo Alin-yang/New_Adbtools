@@ -59,6 +59,7 @@ history/
 .pytest_cache/
 tests/_shots/
 tests/_shots_v4/
+tests/_shots_v5/
 .coverage
 htmlcov/
 

@@ -62,8 +62,36 @@ check("主题管理器已挂载", theme is not None)
 check("侧边栏宽度取自 Config",
       lay.root_frame.grid_columnconfigure(1).get('minsize') == Config.SIDEBAR_WIDTH,
       f"{lay.root_frame.grid_columnconfigure(1).get('minsize')} vs {Config.SIDEBAR_WIDTH}")
-check("终端列宽取自 Config",
-      lay.root_frame.grid_columnconfigure(3).get('minsize') == Config.TERMINAL_WIDTH)
+# ⚠️ v5.4.15：终端从「右侧竖条」改成「底部横条」——
+#    断言从「列宽」改成「行高」，且位置从 column=3 改成 row=2。
+check("终端行高取自 Config",
+      lay.root_frame.grid_rowconfigure(2).get('minsize') == Config.TERMINAL_HEIGHT,
+      f"{lay.root_frame.grid_rowconfigure(2).get('minsize')} vs {Config.TERMINAL_HEIGHT}")
+check("终端在底部（row=2）而不是右侧竖条",
+      str(lay.terminal.grid_info().get('row')) == '2',
+      str(lay.terminal.grid_info().get('row')))
+# ⚠️ 核心回归点：终端宽度必须**远大于**旧的 300px 竖条，
+#    否则「横向展示更多日志」这个需求就没达成。
+#    窗口 1200 - 侧栏 140 = 1060px。
+check("终端已变成横向宽条（宽度 > 800px）",
+      lay.terminal.winfo_width() > 800,
+      f"width={lay.terminal.winfo_width()}")
+check("主区宽度同步变大（终端不再占横向空间）",
+      lay.workspace.winfo_width() > 900,
+      f"workspace_w={lay.workspace.winfo_width()}")
+
+
+def _side_rowspan():
+    """侧边栏的 rowspan（终端移到第三行后必须是 3）"""
+    for _ch in lay.root_frame.winfo_children():
+        if str(_ch.grid_info().get('column')) == '1':
+            return int(_ch.grid_info().get('rowspan') or 1)
+    return -1
+
+
+check("侧边栏仍贯通到底（rowspan=3，不能被终端挤掉）",
+      _side_rowspan() == 3, str(_side_rowspan()))
+
 
 # ── 2. 导航 ───────────────────────────────────────────────
 expected_nav = {'install', 'diagnose', 'device', 'perf', 'mirror', 'script'}
@@ -218,7 +246,7 @@ check("按钮文字未被截断", not truncated,
 
 # ── 5. 终端折叠 / 展开 ────────────────────────────────────
 check("终端默认展开", not lay._terminal_collapsed)
-# ⚠️ 顶栏的「终端 ▸」按钮只在**折叠后**出现：
+# ⚠️ 顶栏的「终端 ▾」按钮只在**折叠后**出现：
 #    常态下它会占掉 ~78px，把包名框挤窄（包名要看全）。
 check("展开时顶栏无折叠按钮（不占包名框空间）",
       not lay.collapse_btn.winfo_ismapped())
@@ -226,19 +254,131 @@ check("展开时顶栏无折叠按钮（不占包名框空间）",
 lay._toggle_terminal()
 pump()
 check("可折叠终端", lay._terminal_collapsed)
-check("折叠后终端列宽归零",
-      lay.root_frame.grid_columnconfigure(3).get('minsize') == 0,
-      str(lay.root_frame.grid_columnconfigure(3).get('minsize')))
+# ⚠️ v5.4.15：折叠 = 隐藏**行**（工作区变高），不是隐藏列
+check("折叠后终端行高归零",
+      lay.root_frame.grid_rowconfigure(2).get('minsize') == 0,
+      str(lay.root_frame.grid_rowconfigure(2).get('minsize')))
+check("折叠后工作区变高（终端不再占空间）",
+      lay.workspace.winfo_height() > 400,
+      f"workspace_h={lay.workspace.winfo_height()}")
 check("折叠后顶栏出现展开入口（否则无法恢复）",
       lay.collapse_btn.winfo_ismapped())
 
 lay._toggle_terminal()
 pump()
 check("可展开终端", not lay._terminal_collapsed)
-check("展开后终端列宽恢复",
-      lay.root_frame.grid_columnconfigure(3).get('minsize') == Config.TERMINAL_WIDTH)
+check("展开后终端行高恢复",
+      lay.root_frame.grid_rowconfigure(2).get('minsize') == Config.TERMINAL_HEIGHT,
+      str(lay.root_frame.grid_rowconfigure(2).get('minsize')))
 check("展开后顶栏折叠按钮再次隐藏",
       not lay.collapse_btn.winfo_ismapped())
+
+# ── 5b. 终端横向化配套（v5.4.15）────────────────────────────
+# ⚠️ 这三条是本次改造的核心护栏：
+#    ① wrap=none（长行不折行）
+#    ② 横向滚动条存在（否则长行后半段永远看不到）
+#    ③ 字号可调
+_txt = app.status_text
+check("终端文本不自动换行（wrap=none，长行保持一行）",
+      str(_txt.cget('wrap')) == 'none', str(_txt.cget('wrap')))
+check("终端有横向滚动条（配 wrap=none 使用）",
+      hasattr(lay, '_hscroll') and lay._hscroll is not None,
+      "未找到横向滚动条")
+# ⚠️ 回归点：横向滚动条必须**横跨整个文本区**。
+#    用 pack 时若先 pack 文本区（expand=True），
+#    滚动条只会拿到右下角一个小角（实测仅 38px 宽，肉眼看不见）。
+check("横向滚动条横跨文本区（不是右下角小角）",
+      lay._hscroll.winfo_width() > 600,
+      f"hscroll_w={lay._hscroll.winfo_width()}")
+check("终端字号可调（三档按钮）",
+      len(getattr(lay, '_font_size_btns', {})) == 3,
+      str(len(getattr(lay, '_font_size_btns', {}))))
+# 切到大字号后 Text 的 font 必须真的变了
+try:
+    _before = _txt.cget('font')
+    lay._set_terminal_font_size(-18)
+    pump()
+    _after = _txt.cget('font')
+    check("切换字号后终端字体真的变了",
+          str(_before) != str(_after), f"{_before} -> {_after}")
+    # 还原
+    lay._set_terminal_font_size(-15)
+    pump()
+except Exception as e:
+    check("切换字号后终端字体真的变了", False, str(e))
+
+# ⚠️ 粘底滚动守卫（v5.4.15）：
+#    app.py 每次写日志后都调 see(tk.END)，
+#    → logcat 实时流时视图 constantly 被拽回底部，
+#      用户正在读一条长行的后半段就被抢走。
+#    修法：**insert 前**采样「是否贴着底部」，
+#          see() 时不在底部就跳过 → 用户翻历史时位置不动。
+try:
+    _txt.insert(tk.END, "Z" * 800 + "\n")
+    for _i in range(12):
+        _txt.insert(tk.END, f"filler {_i}\n")
+    pump()
+    # 用户往上翻（离开底部）
+    _txt.yview_moveto(0.0)
+    pump()
+    _y_before = _txt.yview()[0]
+    for _i in range(8):
+        _txt.insert(tk.END, f"stream {_i}\n")
+        _txt.see(tk.END)
+        pump()
+    _y_after = _txt.yview()[0]
+    check("用户翻历史时不会被新日志拽回底部",
+          abs(_y_after - _y_before) < 0.02,
+          f"yview { _y_before:.3f} -> {_y_after:.3f}")
+except Exception as e:
+    check("用户翻历史时不会被新日志拽回底部", False, str(e))
+
+# 在底部时必须正常跟随（否则新日志看不见 = 失去实时流的意义）
+try:
+    _txt.yview_moveto(1.0)
+    pump()
+    for _i in range(6):
+        _txt.insert(tk.END, f"tail {_i}\n")
+        _txt.see(tk.END)
+        pump()
+    check("在底部时新日志正常跟随",
+          _txt.yview()[1] > 0.99, f"yview={_txt.yview()}")
+except Exception as e:
+    check("在底部时新日志正常跟随", False, str(e))
+
+# 长行在视野内时横向可滚（wrap=none 的核心能力）
+# ⚠️ Tk 的真实行为（实测）：wrap=none 时，**横向范围只统计当前可见的
+#    display line**。长行如果纵向滚出了可视区，Tk 就不把它算进横向宽度
+#    → xview 变成 (0,1) → 横向滚不动。
+#    所以必须先把长行**滚进视野**，再验证横向可滚。
+try:
+    _txt.delete('1.0', tk.END)
+    _txt.insert(tk.END, "Q" * 800 + "\n")
+    pump()
+    _txt.yview_moveto(0.0)      # 长行在第 1 行 → 滚到顶即在视野内
+    pump()
+    _txt.xview_moveto(0.5)
+    pump()
+    _xv = _txt.xview()
+    check("长行在视野内时可横向滚动",
+          (_xv[1] - _xv[0]) < 0.99, f"xview={_xv}")
+except Exception as e:
+    check("长行在视野内时可横向滚动", False, str(e))
+
+# 拖拽把手存在（可调整终端高度）
+check("终端有拖拽把手（可调高度）",
+      hasattr(lay, '_resize_grip'), "缺少 _resize_grip")
+try:
+    _h0 = lay.root_frame.grid_rowconfigure(2).get('minsize')
+    lay._set_terminal_height(320)
+    pump()
+    _h1 = lay.root_frame.grid_rowconfigure(2).get('minsize')
+    check("拖拽能改变终端高度",
+          _h0 != _h1 and _h1 == 320, f"{_h0} -> {_h1}")
+    lay._set_terminal_height(Config.TERMINAL_HEIGHT)
+    pump()
+except Exception as e:
+    check("拖拽能改变终端高度", False, str(e))
 
 # ── 6. 主题切换 ───────────────────────────────────────────
 theme.set_theme('light')

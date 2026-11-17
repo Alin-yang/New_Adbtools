@@ -112,12 +112,24 @@ DEMO_LOG = """[16:00:01] [✓] 设备监控已启动
 [16:00:08] [✓] ✓ 已校验 versionCode = 223229
 """
 
+# ⚠️ v5.4.15：补几条**超长行**（真实 logcat 的堆栈信息常有 200+ 字符），
+#    用来验证「终端横向铺满 + 不折行 + 横向滚动条」确实生效。
+#    没有长行的话，截图上看不出 wrap=none 的价值。
+DEMO_LONG = """[16:00:09] [E] java.lang.RuntimeException: Failed to start service Intent { cmp=com.example.myapp/.SyncService } (Process: com.example.myapp, PID: 27690): java.lang.IllegalStateException: You need to use a Theme.AppCompat theme (or descendant) with this activity.
+[16:00:10] [E]     at android.view.ContextThemeWrapper.applyStyle(ContextThemeWrapper.java:215)
+[16:00:11] [E]     at androidx.appcompat.app.AppCompatDelegate.setTheme(AppCompatDelegate.java:1235)
+[16:00:12] [E]     at androidx.appcompat.app.AppCompatActivity.onCreate(AppCompatActivity.java:1127)
+"""
+
 lay = app.layout_instance
 
 # 填充演示日志
 try:
     app.status_text.delete('1.0', tk.END)
     app.status_text.insert(tk.END, DEMO_LOG)
+    # ⚠️ v5.4.15：再插超长行（验证 wrap=none + 横向滚动条）
+    app.status_text.insert(tk.END, DEMO_LONG)
+    app.status_text.see(tk.END)
 except Exception as e:
     print('demo log failed:', e)
 

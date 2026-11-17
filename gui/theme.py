@@ -584,6 +584,16 @@ class ThemeManager:
                         borderwidth=0, arrowsize=12)
         style.map('App.Vertical.TScrollbar',
                   background=[('active', t['bg_hover'])])
+        # ⚠️ v5.4.15：横向滚动条（终端 wrap=none 的必要配套）
+        #    之前只有纵向样式，横向滚轮条只能用系统默认外观，
+        #    在深色主题下是一条突兀的亮灰色。
+        style.configure('App.Horizontal.TScrollbar',
+                        background=t['bg_elev'], troughcolor=t['bg_app'],
+                        bordercolor=t['bg_app'], lightcolor=t['bg_elev'],
+                        darkcolor=t['bg_elev'], arrowcolor=t['fg_dim'],
+                        borderwidth=0, arrowsize=12)
+        style.map('App.Horizontal.TScrollbar',
+                  background=[('active', t['bg_hover'])])
 
         # ── 表格 ────────────────────────────────────────────────
         style.configure('App.Treeview', background=t['bg_panel'],

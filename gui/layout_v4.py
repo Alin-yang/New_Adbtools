@@ -124,21 +124,28 @@ class LayoutV4:
         self.app.root.minsize(*Config.MIN_WINDOW_SIZE)
 
         # ── 网格结构 ──────────────────────────────────────────
-        #   行 0 = 顶栏（只占主区，终端从顶端贯通到底）
-        #   行 1 = 工作区
-        #   列 0 = 侧边栏（跨两行） | 列 1 = 主区 | 列 2 = 终端（跨两行）
+        #   行 0 = 顶栏 | 行 1 = 工作区 | 行 2 = 底部终端横条
+        #   列 0 = 左侧留白 | 列 1 = 侧边栏 | 列 2 = 主区
         #
-        # ⚠️ 顶栏和工作区**不能**放在同一格（row=0, column=1）——
+        # ⚠️ v5.4.15：终端从「右侧竖条」改成「底部横条」——
+        #    右侧那根 300px 的竖条把主区压到 760px，
+        #    用户反馈「实时日志框太窄，横向展示不了更多日志」。
+        #    改成底部横条后主区宽度 = 1200 - 140 = **1060px**（日志可视宽 ×3.5）。
+        #    侧边栏**跨三行**（rowspan=3），保持通栏，底部的
+        #    「主题切换 / 设备数」不能被终端挤掉。
+        #
+        # ⚠️ 顶栏和工作区**不能**放在同一格（row=0, column=2）——
         #    那样工作区会盖住顶栏，设备/包名下拉框直接消失。
         self.root_frame.grid_columnconfigure(
             0, weight=0, minsize=0)              # 左侧留白边距
         self.root_frame.grid_columnconfigure(
             1, weight=0, minsize=Config.SIDEBAR_WIDTH)
         self.root_frame.grid_columnconfigure(2, weight=1)          # 主区：弹性
-        self.root_frame.grid_columnconfigure(
-            3, weight=0, minsize=Config.TERMINAL_WIDTH)  # 终端
         self.root_frame.grid_rowconfigure(0, weight=0)   # 顶栏：固定高
         self.root_frame.grid_rowconfigure(1, weight=1)   # 工作区：吃掉剩余空间
+        # 底部终端横条：固定高度（可拖拽调整，见 _on_terminal_drag）
+        self.root_frame.grid_rowconfigure(
+            2, weight=0, minsize=Config.TERMINAL_HEIGHT)
 
     # ================================================================
     # 侧边栏
@@ -147,7 +154,10 @@ class LayoutV4:
         """左侧导航栏：品牌区 + 任务分组 + 底部主题切换"""
         side = tk.Frame(self.root_frame, bg=self.theme.color('bg_side'),
                         width=Config.SIDEBAR_WIDTH)
-        side.grid(row=0, column=1, sticky=tk.NSEW, rowspan=2)
+        side.grid(row=0, column=1, sticky=tk.NSEW, rowspan=3)
+        # ⚠️ v5.4.15：rowspan 从 2 改成 **3** ——
+        #    终端移到第三行后，侧边栏必须继续贯通到底，
+        #    否则底部的「主题切换 / 设备数」会被终端行挤没。
         # ⚠️ 固定宽度：必须 pack_propagate(False)，否则内容宽度会反过来撑开侧边栏
         side.pack_propagate(False)
         side.grid_propagate(False)
@@ -447,7 +457,7 @@ class LayoutV4:
         #    pack(RIGHT) 会优先占位，把包名框挤窄（包名要能看全）。
         #    所以展开状态下用 pack_forget 把它藏掉，
         #    只有终端折叠后（工作区变宽、顶栏有富余）才显示出来做「恢复入口」。
-        #    终端面板自己的标题栏里也有一个「⌄」折叠按钮，两者功能不重复：
+        #    终端面板自己的标题栏里也有一个「▴」折叠按钮，两者功能不重复：
         #    那个负责「收起」，这个负责「展开」。
         right = tk.Frame(bar, bg=self.theme.color('bg_app'))
         right.pack(side=tk.RIGHT, padx=8)
@@ -468,7 +478,7 @@ class LayoutV4:
         self._attach_tip(self.app.btn_refresh_top, "刷新设备列表（重新扫描已连接设备）")
 
         self.collapse_btn = ttk.Button(
-            right, text="终端 ▸", command=self._toggle_terminal,
+            right, text="终端 ▾", command=self._toggle_terminal,
             style='Ghost.TButton', width=7,
         )
         # 初始不显示（终端默认展开）
@@ -1108,7 +1118,13 @@ class LayoutV4:
         #    尺寸不再随内容收缩 → 它会按**内容请求高度**（实测 680px）
         #    去抢空间，把上方的滚动 Canvas 挤到只剩 1px
         #    → 采样控制区和指标卡**整块消失**。
-        #    显式 height 后：底部区固定 300px，Canvas 拿剩余空间。
+        #
+        # ⚠️ v5.4.15：**高度改成自适应**（原来写死 300px）
+        #    终端从右侧竖条改成底部横条后，终端占的是**高度**不是宽度：
+        #    窗口 680 - 顶栏 46 - 终端 240 = 工作区只剩 394px，
+        #    而固定区写死 300px → 上方滚动 Canvas 只剩 **94px**
+        #    → 采样控制区和指标卡几乎看不见（实测回归）。
+        #    改成「按工作区实际高度算」，并给 Canvas 保底 180px。
         _fixed = tk.Frame(holder, bg=self.theme.color('bg_app'),
                           height=300)
         self.theme.register(_fixed, 'canvas')
@@ -1119,6 +1135,29 @@ class LayoutV4:
         #    _fixed 的请求高度 = 上面显式给的 300px，
         #    不会被子控件的请求高度（实测 680px）顶开。
         _fixed.pack_propagate(False)
+
+        # ── 固定区高度自适应 ───────────────────────────────────
+        # ⚠️ 必须监听 <Configure>：终端可折叠/可拖拽 → 工作区高度会变，
+        #    写死的 300px 在某些高度下会把 Canvas 挤没。
+        _MIN_CANVAS_H = 180     # 上方滚动区的保底高度
+        _MAX_FIXED_H = 300      # 固定区的上限（表格再高也没意义）
+        _last_fixed_h = [300]
+
+        def _on_holder_configure(_e):
+            try:
+                total = holder.winfo_height()
+                if total <= 0:
+                    return
+                want = total - _MIN_CANVAS_H
+                want = max(120, min(_MAX_FIXED_H, want))
+                if abs(want - _last_fixed_h[0]) < 2:
+                    return
+                _last_fixed_h[0] = want
+                _fixed.configure(height=want)
+            except Exception:
+                pass
+
+        holder.bind('<Configure>', _on_holder_configure)
 
         # ── 采样控制 ──────────────────────────────────────────
         _wrap, content = self._section(body, "采样控制")
@@ -1600,73 +1639,186 @@ class LayoutV4:
     # 终端
     # ================================================================
     def _build_terminal(self):
-        """右侧终端面板（可折叠）"""
+        """底部终端横条（可折叠 / 可拖拽调整高度）
+        ⚠️ **v5.4.15：从右侧竖条改成底部横条**
+
+        用户反馈：「实时日志流在右侧输出框可视性有点差，太窄了，
+        感觉要横向的显示区域才展示的更多一点」。
+
+        原来的问题：终端是**右侧 300px 的竖条**，
+        一行日志能显示的字符数只有 ~40 个，logcat 的堆栈信息
+        （一行常有 100+ 字符）必须横向拖才能看全。
+
+        改后的收益：
+          - 终端宽度 300px → **1060px**（一行能显示 ~140 字符）
+          - 主区宽度 760px → **1060px**（工作区也变宽了）
+          - 配合 `wrap=tk.NONE`，长行不折行，横向滚动条可拖
+
+        ⚠️ 内部结构也跟着重排（横向布局）：
+           原来竖条里控件是竖着堆的（标题/搜索/文本/底部两行），
+           现在横条里改成**两行**：
+             第 1 行：标题 + 关键字搜索框 + 命中数 + ▼▲ + 实时高亮 + 只看错误
+             第 2 行：文本区（横向铺满）+ 纵向/横向滚动条
+           底部工具行（复制/导出）合并进第 1 行 —— 宽度够用了。
+        """
         self.terminal = tk.Frame(self.root_frame, bg=self.theme.color('bg_side'),
-                                 width=Config.TERMINAL_WIDTH)
-        self.terminal.grid(row=0, column=3, sticky=tk.NSEW, rowspan=2)
+                                 height=Config.TERMINAL_HEIGHT)
+        self.terminal.grid(row=2, column=2, sticky=tk.NSEW)
         self.terminal.pack_propagate(False)
         self.terminal.grid_propagate(False)
         self.theme.register(self.terminal, 'side')
         self._terminal_visible = True
+        self._terminal_height = Config.TERMINAL_HEIGHT
 
-        # ── 标题栏 ────────────────────────────────────────────
-        head = tk.Frame(self.terminal, bg=self.theme.color('bg_side'), height=40)
-        head.pack(fill=tk.X)
+        # ── 拖拽把手（调整终端高度）────────────────────────────
+        # ⚠️ 必须**先 pack**，且放在 terminal 的最上面：
+        #    pack 是「按调用顺序分配空间」，最后 pack 的会被挤到底。
+        self._resize_grip = tk.Frame(
+            self.terminal, bg=self.theme.color('line'), height=4,
+            cursor='sb_v_double_arrow')
+        self._resize_grip.pack(fill=tk.X, side=tk.TOP)
+        self._resize_grip.pack_propagate(False)
+        self.theme.register(self._resize_grip, 'sep')
+        self._resize_grip.bind('<Button-1>', self._on_resize_start)
+        self._resize_grip.bind('<B1-Motion>', self._on_resize_drag)
+
+        # ── 第 1 行：标题 + 搜索 + 开关 + 工具 ────────────────
+        head = tk.Frame(self.terminal, bg=self.theme.color('bg_side'), height=36)
+        head.pack(fill=tk.X, side=tk.TOP)
         head.pack_propagate(False)
         self.theme.register(head, 'side')
 
-        self._label(head, text="终端输出", fg_key='fg', bg_key='bg_side', font=(FONT_UI, FS_MD, 'bold')).pack(side=tk.LEFT, padx=12)
+        self._label(head, text="终端输出", fg_key='fg', bg_key='bg_side',
+                    font=(FONT_UI, FS_MD, 'bold')).pack(side=tk.LEFT, padx=(10, 0))
 
         ttk.Button(head, text="清空", command=self._clear_output,
-                   style='Secondary.TButton', width=6).pack(side=tk.RIGHT, padx=(0, 4))
-        ttk.Button(head, text="⌄", command=self._toggle_terminal,
-                   style='Ghost.TButton', width=3).pack(side=tk.RIGHT, padx=(0, 8))
+                   style='Compact.TButton', width=5).pack(side=tk.RIGHT, padx=(10, 2))
 
-        # ── 搜索栏 ────────────────────────────────────────────
-        search = tk.Frame(self.terminal, bg=self.theme.color('bg_side'), height=32)
-        search.pack(fill=tk.X, padx=10)
-        search.pack_propagate(False)
-        self.theme.register(search, 'side')
+        # ⚠️ v5.4.8：导出/复制**跟着「只看错误」过滤** ——
+        #    提示里说明，避免用户以为导出的一定是全量
+        _btn_export = ttk.Button(head, text="导出", command=self._export_log,
+                                 style='Compact.TButton', width=5)
+        _btn_export.pack(side=tk.RIGHT, padx=2)
+        self._attach_tip(_btn_export,
+                         "导出终端内容到文件\n"
+                         "勾选「只看错误」时只导出错误行")
 
+        _btn_copy = ttk.Button(head, text="复制", command=self._copy_all_output,
+                               style='Compact.TButton', width=5)
+        _btn_copy.pack(side=tk.RIGHT, padx=2)
+        self._attach_tip(_btn_copy,
+                         "复制终端内容到剪贴板\n"
+                         "勾选「只看错误」时只复制错误行")
+
+        ttk.Button(head, text="▴", command=self._toggle_terminal,
+                   style='Ghost.TButton', width=3).pack(side=tk.RIGHT, padx=(2, 8))
+
+        # ── 关键字搜索 ──────────────────────────────────────────
         # ⚠️ v5.4.14：文案从「搜索」改成「关键字」——
         #    行为从「按回车查找」变成「**实时高亮**」，文案要跟着变
-        self._label(search, text="关键字", fg_key='fg_dim', bg_key='bg_side',
-                    font=(FONT_UI, FS_SM)).pack(side=tk.LEFT, padx=(0, 6))
+        self._label(head, text="关键字", fg_key='fg_dim', bg_key='bg_side',
+                    font=(FONT_UI, FS_SM)).pack(side=tk.LEFT, padx=(14, 4))
 
         self.app.log_search_var = tk.StringVar()
         self.app.log_search_entry = ttk.Entry(
-            search, textvariable=self.app.log_search_var, font=(FONT_MONO, FSM_MD),
+            head, textvariable=self.app.log_search_var, font=(FONT_MONO, FSM_MD),
             style='App.TEntry')
-        self.app.log_search_entry.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        # ⚠️ 横条有 1060px，搜索框可以给足 —— 关键字（包名/类名）往往很长
+        self.app.log_search_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 6))
         self.app.log_search_entry.bind('<Return>', lambda e: self._search_log())
         self.app.log_search_entry.bind('<Escape>', lambda e: self._clear_search())
 
-        self.app.log_search_count = self._label(search, text="", fg_key='fg_dim', bg_key='bg_side', font=(FONT_MONO, FSM_SM), width=8, anchor=tk.CENTER)
-        self.app.log_search_count.pack(side=tk.LEFT, padx=4)
+        self.app.log_search_count = self._label(
+            head, text="", fg_key='fg_dim', bg_key='bg_side',
+            font=(FONT_MONO, FSM_SM), width=10, anchor=tk.CENTER)
+        self.app.log_search_count.pack(side=tk.LEFT, padx=2)
 
-        self._search_btn(search, "▼", self._search_log_next, "下一个命中")
-        self._search_btn(search, "▲", self._search_log_prev, "上一个命中")
+        self._search_btn(head, "▼", self._search_log_next, "上一个命中")
+        self._search_btn(head, "▲", self._search_log_prev, "下一个命中")
 
-        # ── 文本区 ────────────────────────────────────────────
+        # ── 显示开关 ────────────────────────────────────────────
+        # ⚠️ v5.4.14：**实时高亮开关**（主位）
+        #    开着 = 输入关键字即时高亮所有命中，
+        #    且 logcat 实时流进来的**新行也会自动高亮**
+        self.app.log_highlight_var = tk.BooleanVar(value=True)
+        cb_hl = ttk.Checkbutton(
+            head, text="实时高亮", variable=self.app.log_highlight_var,
+            command=self._toggle_live_highlight, style='App.TCheckbutton')
+        cb_hl.pack(side=tk.LEFT, padx=(14, 0))
+        self._attach_tip(cb_hl,
+                         "输入关键字即时高亮所有命中\n"
+                         "logcat 实时流进来的新行也会自动高亮")
+
+        # ⚠️ v5.4.14：「只看错误」放次要位置
+        #    用户反馈「错误感觉用的很少」→ 主视觉位让给关键字实时高亮。
+        #    **功能保留**（不删），只是不再独占一行。
+        self.app.log_error_only_var = tk.BooleanVar(value=False)
+        cb = ttk.Checkbutton(
+            head, text="只看错误", variable=self.app.log_error_only_var,
+            command=self._toggle_error_only, style='App.TCheckbutton')
+        cb.pack(side=tk.LEFT, padx=(10, 0))
+        self._attach_tip(cb,
+                         "只显示错误行（logcat 的 E/ F/ 级别 + 错误关键字）\n"
+                         "可与关键字高亮同时使用")
+
+        # ── 字号调节 ────────────────────────────────────────────
+        # ⚠️ v5.4.15：终端变成 1060px 宽的横条后，
+        #    原来固定的 -15px 字号对长行偏小 → 给用户三档可调。
+        self._label(head, text="字号", fg_key='fg_dim', bg_key='bg_side',
+                    font=(FONT_UI, FS_SM)).pack(side=tk.LEFT, padx=(14, 4))
+        self._font_size_btns = {}
+        for _txt, _px in (('小', -12), ('中', -15), ('大', -18)):
+            _b = ttk.Button(head, text=_txt, width=2,
+                            style='Compact.TButton',
+                            command=lambda px=_px: self._set_terminal_font_size(px))
+            _b.pack(side=tk.LEFT, padx=1)
+            self._font_size_btns[_px] = _b
+        self._terminal_font_px = -15
+
+        # ── 第 2 行：文本区 ─────────────────────────────────────
+        # ⚠️ **文本区内部用 grid 而不是 pack**（v5.4.15）：
+        #    pack 是「按调用顺序分配空间」→ 先 pack 的先占。
+        #    如果先 pack 文本区（expand=True），横向滚动条只能拿到
+        #    右下角的一个小角（实测只有 38px 宽，肉眼看不见）。
+        #    grid 的行列权重是确定的，不会互相抢空间。
         text_wrap = tk.Frame(self.terminal, bg=self.theme.color('bg_side'))
-        text_wrap.pack(fill=tk.BOTH, expand=True, padx=10, pady=(8, 0))
+        text_wrap.pack(fill=tk.BOTH, expand=True, padx=10, pady=(6, 8))
         self.theme.register(text_wrap, 'side')
+        # 文本区占满；第 1 列给文本，第 2 列给纵向滚动条
+        text_wrap.grid_columnconfigure(0, weight=1)
+        text_wrap.grid_rowconfigure(0, weight=1)
 
+        # ⚠️ v5.4.15：**wrap=tk.NONE**（不自动换行）
+        #    这是本次改造的核心 —— 长日志行不再折成好几行，
+        #    而是保持一行、靠横向滚动条查看。
+        #    ⚠️ 实测：wrap=none 时 Text 的 reqwidth 由 -width 决定，
+        #    **不会**被超长行撑爆（插 4000 字符 reqwidth 恒为 312），
+        #    所以不会把整个布局挤变形。
         self.app.status_text = tk.Text(
-            text_wrap, wrap=tk.WORD, font=(FONT_MONO, FSM_LG),
+            text_wrap, wrap=tk.NONE, font=(FONT_MONO, FSM_LG),
             bg=self.theme.color('terminal_bg'),
             fg=self.theme.color('terminal_fg'),
             relief=tk.FLAT, borderwidth=0,
             highlightthickness=1, highlightbackground=self.theme.color('line'),
             insertbackground=self.theme.color('terminal_fg'),
-            width=44, padx=8, pady=6,
+            width=120, padx=8, pady=6,
         )
-        self.app.status_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        self.app.status_text.grid(row=0, column=0, sticky=tk.NSEW)
 
         scrollbar = ttk.Scrollbar(text_wrap, command=self.app.status_text.yview,
                                   style='App.Vertical.TScrollbar')
-        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+        scrollbar.grid(row=0, column=1, sticky=tk.NS)
         self.app.status_text.configure(yscrollcommand=scrollbar.set)
+
+        # ⚠️ v5.4.15：横向滚动条（wrap=none 的必要配套）
+        #    没有它，超出屏幕宽度的长行就永远看不到后半段。
+        #    跨第 0、1 列 → 宽度跟文本区一样宽（不会缩成一个小角）。
+        hscroll = ttk.Scrollbar(text_wrap, orient=tk.HORIZONTAL,
+                                 command=self.app.status_text.xview,
+                                 style='App.Horizontal.TScrollbar')
+        hscroll.grid(row=1, column=0, columnspan=2, sticky=tk.EW)
+        self.app.status_text.configure(xscrollcommand=hscroll.set)
+        self._hscroll = hscroll
 
         self.theme.register(self.app.status_text, 'terminal')
 
@@ -1674,65 +1826,7 @@ class LayoutV4:
         #    （装 insert 拦截器 → 所有日志写入自动参与高亮，
         #      包括 logcat 实时流进来的行）
         self._init_log_highlighter()
-
-        # ── 底部：复选框 + 导出复制（**两行**）────────────────────
-        # ⚠️ v5.4.14：终端只有 **300px** 宽（实测），
-        #    4 个控件挤一行会把「复制」按钮挤掉 →
-        #    改成两行：第 1 行复选框，第 2 行按钮。
-        foot = tk.Frame(self.terminal, bg=self.theme.color('bg_side'), height=56)
-        foot.pack(fill=tk.X, padx=10, pady=(6, 8))
-        foot.pack_propagate(False)
-        self.theme.register(foot, 'side')
-
-        # 第 1 行：复选框
-        foot_row1 = tk.Frame(foot, bg=self.theme.color('bg_side'))
-        foot_row1.pack(fill=tk.X)
-        self.theme.register(foot_row1, 'side')
-
-        # ⚠️ v5.4.14：**实时高亮开关**（底部主位）
-        #    开着 = 输入关键字即时高亮所有命中，
-        #    且 logcat 实时流进来的**新行也会自动高亮**
-        self.app.log_highlight_var = tk.BooleanVar(value=True)
-        cb_hl = ttk.Checkbutton(
-            foot_row1, text="实时高亮", variable=self.app.log_highlight_var,
-            command=self._toggle_live_highlight, style='App.TCheckbutton')
-        cb_hl.pack(side=tk.LEFT)
-
-        # ⚠️ v5.4.14：「只看错误」放底部（次要位置）——
-        #    用户反馈「错误感觉用的很少」→ 主视觉位让给关键字实时高亮。
-        #    **功能保留**（不删），只是不再独占一行。
-        #    （不能放搜索栏 —— 那里宽度不够，实测被挤掉了）
-        self.app.log_error_only_var = tk.BooleanVar(value=False)
-        cb = ttk.Checkbutton(
-            foot_row1, text="只看错误", variable=self.app.log_error_only_var,
-            command=self._toggle_error_only, style='App.TCheckbutton')
-        cb.pack(side=tk.LEFT, padx=(12, 0))
-        self._attach_tip(cb,
-                         "只显示错误行（logcat 的 E/ F/ 级别 + 错误关键字）\n"
-                         "可与关键字高亮同时使用")
-
-        # 第 2 行：导出 / 复制
-        foot_row2 = tk.Frame(foot, bg=self.theme.color('bg_side'))
-        foot_row2.pack(fill=tk.X, pady=(3, 0))
-        self.theme.register(foot_row2, 'side')
-
-        # ⚠️ 用紧凑样式：终端只有 300px 宽，Action.TButton 的 padding 会把
-        #    按钮文字挤掉。
-        _btn_export = ttk.Button(foot_row2, text="导出", command=self._export_log,
-                                 style='Compact.TButton')
-        _btn_export.pack(side=tk.RIGHT, padx=(6, 0))
-        # ⚠️ v5.4.8：导出/复制**跟着「只看错误」过滤** ——
-        #    提示里说明，避免用户以为导出的一定是全量
-        self._attach_tip(_btn_export,
-                         "导出终端内容到文件\\n"
-                         "勾选「只看错误」时只导出错误行")
-
-        _btn_copy = ttk.Button(foot_row2, text="复制", command=self._copy_all_output,
-                               style='Compact.TButton')
-        _btn_copy.pack(side=tk.RIGHT)
-        self._attach_tip(_btn_copy,
-                         "复制终端内容到剪贴板\\n"
-                         "勾选「只看错误」时只复制错误行")
+        self._install_scroll_guard()
 
         # 进度条：app.py 用 pack/pack_forget 控制显隐
         prog_wrap = tk.Frame(self.terminal, bg=self.theme.color('bg_side'))
@@ -1746,27 +1840,152 @@ class LayoutV4:
         #    一直显示会在终端底部留一条永远不动的色块。
         self.app.progress.pack_forget()
 
+    # ------------------------------------------------------------------
+    # 终端字号 / 横向滚动守卫 / 拖拽调高
+    # ------------------------------------------------------------------
+    def _set_terminal_font_size(self, px: int):
+        """切换终端字号（三档：小 -12 / 中 -15 / 大 -18）
+
+        ⚠️ **必须同时改 Text 和所有 tag 的字体**：
+           tag 的 font 是在 tag_configure 时指定的，
+           改了 Text 的 font 而没改 tag → 高亮/错误行的字号不变，
+           会出现「大字正文 + 小字高亮」的错位。
+        """
+        try:
+            text = self.app.status_text
+            text.configure(font=(FONT_MONO, px))
+            for tag in ('timestamp', 'success', 'error', 'warning',
+                        'info', 'command', 'search_hit', 'search_hit_current'):
+                try:
+                    text.tag_configure(tag, font=(FONT_MONO, px))
+                except Exception:
+                    pass
+            self._terminal_font_px = px
+            # 按钮选中态：用不同的 style 体现当前档位
+            for _px, _btn in getattr(self, '_font_size_btns', {}).items():
+                try:
+                    _btn.configure(style=('Primary.TButton' if _px == px
+                                          else 'Compact.TButton'))
+                except Exception:
+                    pass
+        except Exception:
+            logging.exception("[终端] 切换字号失败")
+
+    def _install_scroll_guard(self):
+        """装「粘底」滚动守卫：用户翻历史时不被他人的新日志拽走
+
+        ⚠️ **实测发现的坑（v5.4.15）**：
+           app.py 每次写日志后都调 `status_text.see(tk.END)`
+           （29 处调用点散落各处，改不动也改不全）。
+           → logcat 实时流时**每 200ms 就把视图拽回底部**，
+             用户正在横向看一条长行的后半段，下一条日志进来
+             视图就被抢走 → 什么都读不成。
+
+           **修法（粘底 / sticky tail）**：
+           ① 在 **insert 之前**记下「用户当时是不是贴着底部」
+           ② see() 时按这个记录决定要不要跟随：
+             · 在底部 → 正常跟随（用户想要的行为）
+             · 不在底部（用户往上翻历史）→ **跳过 see**，位置不动
+
+           ⚠️ **为什么必须在 insert 之前判断**：
+              insert 会让文档变高 → yview 的底部比例**立刻下降**
+              （比如本来 1.0 → 变成 0.85）。
+              如果在 see() 里才判断，比例已经不达标了 →
+              永远判定成「不在底部」→ **再也不跟随**（实测确认）。
+              所以必须在 insert 前采样。
+
+           ⚠️ 为什么不能靠「记录 xview 再还原」解决：
+              `wrap=tk.NONE` 时 Tk 只按**当前可见的 display line**
+              计算横向范围。长行一旦被 see(END) 纵向滚出可视区，
+              Tk 就「忘记」了它的宽度 → xview 变成 (0,1)
+              → 横向滚动暂时失效（滚回那条长行就会恢复，
+                 这是 Tk 的惰性布局机制，属于预期行为）。
+              所以必须**从根上别让视图乱跳**。
+        """
+        text = self.app.status_text
+        try:
+            orig_see = text.see
+            orig_insert = text.insert
+            # 「insert 之前是否贴着底部」的采样结果
+            self._at_bottom_before = [True]
+
+            def _insert(index, chars='', *args, **kwargs):
+                # ⚠️ 采样必须在**写入之前**（见上面的说明）
+                try:
+                    _top, _bottom = text.yview()
+                    self._at_bottom_before[0] = (_bottom >= 0.995)
+                except Exception:
+                    self._at_bottom_before[0] = True
+                return orig_insert(index, chars, *args, **kwargs)
+
+            def _see(index):
+                # 用户在翻历史 → 不动他的视图
+                if not self._at_bottom_before[0]:
+                    return
+                orig_see(index)
+
+            text.insert = _insert
+            text.see = _see
+        except Exception:
+            logging.exception("[终端] 安装滚动守卫失败")
+
+    def _on_resize_start(self, event):
+        """开始拖拽终端高度"""
+        self._resize_anchor = (event.y_root, self._terminal_height)
+
+    def _on_resize_drag(self, event):
+        """拖拽调整终端高度
+
+        ⚠️ 向上拖 = 变高（y_root 变小 → delta 为正）
+        """
+        anchor = getattr(self, '_resize_anchor', None)
+        if anchor is None:
+            return
+        start_y, start_h = anchor
+        delta = start_y - event.y_root
+        new_h = int(start_h + delta)
+        new_h = max(Config.TERMINAL_MIN_HEIGHT,
+                    min(Config.TERMINAL_MAX_HEIGHT, new_h))
+        self._set_terminal_height(new_h)
+
+    def _set_terminal_height(self, h: int):
+        """设置终端高度（同步 grid 行高）"""
+        h = int(max(Config.TERMINAL_MIN_HEIGHT,
+                    min(Config.TERMINAL_MAX_HEIGHT, h)))
+        self._terminal_height = h
+        # ⚠️ 终端用的是 grid(row=2) → 必须同步改 **row** 的 minsize，
+        #    只改 Frame 的 height 不会让网格行跟着变。
+        self.root_frame.grid_rowconfigure(2, weight=0, minsize=h)
+        try:
+            self.terminal.configure(height=h)
+        except Exception:
+            pass
+
     def _toggle_terminal(self):
         """折叠 / 展开终端
 
-        ⚠️ 顶栏的「终端 ▸」按钮只在**折叠后**出现：
+        ⚠️ 顶栏的「终端 ▾」按钮只在**折叠后**出现：
            常态下它会占掉 ~78px，把包名框挤窄（包名要看全）。
-           终端面板标题栏里的「⌄」负责收起，顶栏这个负责展开 ——
+           终端面板标题栏里的「▴」负责收起，顶栏这个负责展开 ——
            两个入口职责不同，不是重复。
+        ⚠️ v5.4.15：终端改成底部横条后，
+           折叠 = **隐藏第 2 行**（工作区变高），而不是隐藏一列。
         """
         self._terminal_collapsed = not self._terminal_collapsed
 
         if self._terminal_collapsed:
             self.terminal.grid_remove()
-            self.root_frame.grid_columnconfigure(3, weight=0, minsize=0)
+            # ⚠️ 收起时要把 row 的 minsize 归零，
+            #    否则行还占着高度，终端虽然没了但工作区不会变高。
+            self.root_frame.grid_rowconfigure(2, weight=0, minsize=0)
             # 折叠后才显示「展开」入口
-            self.collapse_btn.configure(text="终端 ▸")
+            self.collapse_btn.configure(text="终端 ▾")
             self.collapse_btn.pack(side=tk.LEFT)
         else:
             self.terminal.grid()
-            self.root_frame.grid_columnconfigure(
-                3, weight=0, minsize=Config.TERMINAL_WIDTH)
-            # 展开时收起入口（终端自己的「⌄」按钮就够了）
+            self.root_frame.grid_rowconfigure(
+                2, weight=0, minsize=self._terminal_height)
+            # 展开时收起入口（终端自己的「▴」按钮就够了）
             self.collapse_btn.pack_forget()
 
     # ================================================================

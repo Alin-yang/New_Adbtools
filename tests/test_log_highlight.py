@@ -268,16 +268,21 @@ check('布局初始化了高亮器', '_init_log_highlighter' in _lay_src)
 check('有关键字变化的防抖（150ms）',
       'after(\n            150' in _lay_src or '150, self._apply_log_keyword' in _lay_src)
 check('有「实时高亮」开关', 'log_highlight_var' in _lay_src)
-# ⚠️ v5.4.14：「只看错误」最终放在**底部**（与「实时高亮」同一行），
-#    不是搜索栏 —— 搜索栏只有 280px（实测），放不下会被挤掉。
-#    设计意图：它不再独占一行主位（主位给「实时高亮」）。
-check('「只看错误」与「实时高亮」同在底部行（次要位置）',
-      'foot_row1, text="只看错误"' in _lay_src
-      and 'foot_row1, text="实时高亮"' in _lay_src,
-      '两个复选框在同一行，主位给实时高亮')
-check('底部改成两行（终端只有 300px 宽，4 个控件挤不下）',
-      'foot_row2 = tk.Frame(foot' in _lay_src
-      and 'height=56' in _lay_src)
+# ⚠️ v5.4.15：终端从「右侧 300px 竖条」改成「底部 1060px 横条」，
+#    两个复选框的**位置变了**（从底部脚手架挪到第 1 行工具栏）。
+#    但**原意图不变**：
+#      ① 两个开关在同一行（不能各占一行浪费高度）
+#      ② 「实时高亮」在主位、「只看错误」在次位
+#      ③ 控件不能被挤掉（宽度不够时会被裁）
+#    守护方式：从「查旧字符串」改成「查新结构 + 运行时验证」。
+check('「只看错误」与「实时高亮」在同一行（头部工具栏）',
+      'head, text="只看错误"' in _lay_src
+      and 'head, text="实时高亮"' in _lay_src,
+      '两个复选框应在同一行，主位给实时高亮')
+# ⚠️ 不再需要「底部两行」——横条够宽，一个 head 行放得下。
+check('终端底部不再有独立的 foot 两行结构',
+      'foot_row1' not in _lay_src and 'foot_row2' not in _lay_src,
+      '横条布局下应已合并到 head 行')
 check('关键字文案改成「关键字」',
       'text="关键字"' in _lay_src)
 check('诊断页有「实时日志流」按钮',
