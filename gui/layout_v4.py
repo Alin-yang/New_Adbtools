@@ -66,6 +66,12 @@ class LayoutV4:
         'script':   'build_script_panel',
     }
 
+    # 按钮组内的**分隔线标记**（v5.4.16）。
+    # 用在 _btn_row 的 specs 里表示「在这里插一条竖线」。
+    # ⚠️ 用哨兵字符串而不是 (None, None, None)：
+    #    None 会被误当成「跳过这个按钮」。
+    BTN_SEP = '|'
+
     def __init__(self, app):
         self.app = app
         self.theme = None
@@ -424,10 +430,18 @@ class LayoutV4:
             return self.theme.color('success')
         return self.theme.color('fg')
 
-    def _hline(self, parent, padx=0):
-        """一条 1px 分隔线"""
+    def _hline(self, parent, padx=0, side=tk.TOP):
+        """一条 1px 分隔线
+
+        ⚠️ v5.4.16：加 side 参数。
+           pack 是「按调用顺序分配空间」的 —— 谁先 pack 谁先拿宽度。
+           顶栏的分隔线**最后** pack → 前面 LEFT/RIGHT 的控件已经把
+           cavity 掏空 → 它只拿到剩余的 ~270px（实测画到 994px 就断了）。
+           要画满整宽，必须**第一个 pack**（cavity 还是完整的），
+           且 side=BOTTOM（贴在顶栏下沿）。
+        """
         line = tk.Frame(parent, bg=self.theme.color('line'), height=1)
-        line.pack(fill=tk.X, padx=padx)
+        line.pack(fill=tk.X, padx=padx, side=side)
         self.theme.register(line, 'sep')
         return line
 
@@ -451,6 +465,11 @@ class LayoutV4:
         bar.pack_propagate(False)
         self.theme.register(bar, 'canvas')
         self.topbar = bar
+
+        # ⚠️ v5.4.16：分隔线**必须第一个 pack**（pack 按顺序分配空间）
+        #    最后一个 pack 只能拿到剩余的 ~270px，实测线画到 994px 就断了。
+        #    side=BOTTOM → 贴在顶栏下沿。
+        self._hline(bar, side=tk.BOTTOM)
 
         # ── 右侧：终端折叠（仅在终端已折叠时出现）─────────────
         # ⚠️ 常态**不占任何横向空间**：
@@ -575,7 +594,7 @@ class LayoutV4:
         self.app.pkg_entry = self.app.pkg_combobox
 
         # ── 顶栏下分隔线 ──────────────────────────────────────
-        self._hline(bar)
+        # ⚠️ v5.4.16：已移到 _build_topbar 开头（必须第一个 pack 才能画满整宽）
 
     def _label(self, parent, text, fg_key='fg', bg_key='bg_app',
                font=None, **kw):
@@ -830,9 +849,7 @@ class LayoutV4:
         style = {'primary': 'Primary.TButton',
                  'danger': 'ActionDanger.TButton',
                  'secondary': 'Action.TButton'}.get(kind, 'Action.TButton')
-        kw = {}
-        if width:
-            kw['width'] = width
+        kw = {'width': 0 if width is None else width}
         btn = ttk.Button(parent, text=text,
                          command=getattr(self.app, method_name), style=style, **kw)
         return btn
@@ -840,17 +857,30 @@ class LayoutV4:
     def _btn_row(self, parent, specs, pady=0, width=None):
         """一行按钮。specs = [(文本, 方法名, 类型), ...]
 
-        ⚠️ **必须显式给 width**：
-           ttk.Button 的 width 默认是 20「字符」，而 Action 样式的
-           padding 是 (12, 7) → 每个按钮实测 118px。
-           「系统按键」一行 6 个按钮 = 6×118 + 6×8(padx) = 756px，
-           超出工作区可用宽度 → 最后一个「静音」被压到 69px（半截）。
-           按实际文字宽度给 width（字符数）能省下大半。
+        ⚠️ v5.4.16 两处变化：
+           ① 按钮宽度按文字自适应（width=0），
+              不再被 ttk 默认的 20 字符撑成 118px。
+           ② 支持 **分隔线标记** `('|',)`：
+              原来一个分组里的多个按钮行（每行 3~4 个），
+              右侧各有 300~380px 空白 →
+              现在合并成一行，组间插 1px 竖线保留子分组语义。
+
+           ⚠️ 分隔线用 pack(side=LEFT, fill=Y)：
+              pack 按调用顺序分配空间，宽度只有 1px 不会挤到按钮。
         """
         row = tk.Frame(parent, bg=self.theme.color('bg_app'))
         row.pack(fill=tk.X, pady=pady)
         self.theme.register(row, 'canvas')
-        for text, method, kind in specs:
+        for spec in specs:
+            # 分隔线标记
+            if len(spec) == 1 and spec[0] == self.BTN_SEP:
+                sep = tk.Frame(row, bg=self.theme.color('line'), width=1)
+                sep.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 10), pady=(6, 6))
+                self.theme.register(sep, 'sep')
+                # 标记：供测试断言「分组之间确实插了竖线」
+                sep._is_btn_sep = True
+                continue
+            text, method, kind = spec
             btn = self._btn(row, text, method, kind, width=width)
             if btn is not None:
                 btn.pack(side=tk.LEFT, padx=(0, 8))
@@ -877,7 +907,7 @@ class LayoutV4:
 
         browse_btn = ttk.Button(
             apk_row, text="浏览", command=self.app.browse_apk,
-            style='Secondary.TButton', width=8)
+            style='Secondary.TButton', width=0)
         browse_btn.pack(side=tk.LEFT)
 
         # 拖放注册依赖 apk_entry，跟随本面板初始化
@@ -909,14 +939,16 @@ class LayoutV4:
         # ── 应用信息 ──────────────────────────────────────────
         _wrap3, content3 = self._section(body, "应用信息与进程")
 
+        # ⚠️ v5.4.16：两行合并成一行，组间加竖线
+        #    原来第二行（启动/终止/资源占用）右侧空 637px，
+        #    合并后这一行 7 个按钮占 ~520px，仍放得下 1007px。
+        #    竖线保留「查询类 | 操作类」的子分组语义。
         self._btn_row(content3, [
             ("获取版本号", "get_version", "secondary"),
             ("安装路径", "get_package_path", "secondary"),
             ("当前包名", "get_package_name", "secondary"),
             ("已安装列表", "package_list", "secondary"),
-        ])
-
-        self._btn_row(content3, [
+            (self.BTN_SEP,),
             ("启动应用", "start_app", "secondary"),
             ("终止进程", "kill_app_process", "danger"),
             ("资源占用", "get_app_resource_usage", "secondary"),
@@ -948,22 +980,22 @@ class LayoutV4:
 
         ttk.Button(
             path_row, text="浏览", command=self.app.choose_log_path,
-            style='Secondary.TButton', width=8,
+            style='Secondary.TButton', width=0,
         ).pack(side=tk.LEFT)
 
         # ── 日志捕获 ──────────────────────────────────────────
         _wrap2, content2 = self._section(body, "日志捕获")
 
-        self._btn_row(content2, [
-            ("开始捕获", "start_logcat", "primary"),
-            ("停止捕获", "stop_logcat", "danger"),
-            ("清除缓存", "log_clear", "secondary"),
-        ])
-
+        # ⚠️ v5.4.16：两行合并成一行，组间加竖线
+        #    「实时日志流」原来是单独一行（右侧空 763px）。
         # ⚠️ v5.4.14：**logcat 实时流** → 终端
         #    「开始捕获」只写磁盘文件；这个把 logcat 实时打进终端，
         #    配合搜索框的关键字高亮 → 边跑边筛。
         self._btn_row(content2, [
+            ("开始捕获", "start_logcat", "primary"),
+            ("停止捕获", "stop_logcat", "danger"),
+            ("清除缓存", "log_clear", "secondary"),
+            (self.BTN_SEP,),
             ("实时日志流", "start_logcat_stream", "primary"),
             ("停止实时流", "stop_logcat_stream", "danger"),
         ])
@@ -1044,24 +1076,23 @@ class LayoutV4:
         # ── 系统操作 ──────────────────────────────────────────
         _wrap3, content3 = self._section(body, "系统操作")
 
+        # ⚠️ v5.4.16：三行合并成一行，两处加竖线
+        #    原来三行各空 637px（3 个按钮只占 370px），
+        #    合并后 7 个按钮 + 2 条竖线 ≈ 590px，一行放得下。
+        #    ⚠️ v5.4.13：新增「应用管理」入口
+        #       预装应用（系统应用）遥控器删不掉，只能用
+        #       `pm uninstall --user 0` 对当前用户卸载。
+        #       窗口里还提供「恢复安装」和「修复可见性」
+        #       （治「装成功但应用列表里没有」）。
         self._btn_row(content3, [
             ("重启设备", "reboot", "danger"),
             ("获取 Root", "root_device", "secondary"),
             ("重新挂载", "remount", "secondary"),
-        ])
-
-        self._btn_row(content3, [
+            (self.BTN_SEP,),
             ("打开 CMD", "open_cmd_window", "secondary"),
             ("常用命令", "show_common_adb_commands", "secondary"),
             ("工厂菜单", "open_factory_menu", "secondary"),
-        ])
-
-        # ⚠️ v5.4.13：新增「应用管理」入口
-        #    预装应用（系统应用）遥控器删不掉，只能用
-        #    `pm uninstall --user 0` 对当前用户卸载。
-        #    窗口里还提供「恢复安装」和「修复可见性」
-        #    （治「装成功但应用列表里没有」）。
-        self._btn_row(content3, [
+            (self.BTN_SEP,),
             ("应用管理", "open_package_manager", "primary"),
         ])
 
@@ -1078,7 +1109,7 @@ class LayoutV4:
 
         ttk.Button(
             text_row, text="发送", command=self.app.send_text_input,
-            style='Primary.TButton', width=8,
+            style='Primary.TButton', width=0,
         ).pack(side=tk.LEFT)
 
         return holder
@@ -1126,7 +1157,7 @@ class LayoutV4:
         #    → 采样控制区和指标卡几乎看不见（实测回归）。
         #    改成「按工作区实际高度算」，并给 Canvas 保底 180px。
         _fixed = tk.Frame(holder, bg=self.theme.color('bg_app'),
-                          height=300)
+                          height=240)
         self.theme.register(_fixed, 'canvas')
         _fixed.grid(row=1, column=0, sticky=tk.NSEW)
         # ⚠️ **pack_propagate(False)**（不是 grid_propagate）：
@@ -1139,8 +1170,25 @@ class LayoutV4:
         # ── 固定区高度自适应 ───────────────────────────────────
         # ⚠️ 必须监听 <Configure>：终端可折叠/可拖拽 → 工作区高度会变，
         #    写死的 300px 在某些高度下会把 Canvas 挤没。
-        _MIN_CANVAS_H = 180     # 上方滚动区的保底高度
-        _MAX_FIXED_H = 300      # 固定区的上限（表格再高也没意义）
+        #
+        # ⚠️ v5.4.16：**保底从 180 提到 230**。
+        #    实测（工作区 454px 时）：
+        #      旧参数 → 固定区 274px / Canvas 180px，
+        #      而「开始监控/停止/清空数据」那一行的**底部在 y=201**
+        #      → 被 Canvas 裁掉 21px → 按钮**只显示上半截**。
+        #      （这是 v5.4.15 就存在的回归，截图里一直能看到半个按钮）
+        #    新参数 → Canvas 230px，采样控制区完整可见。
+        #    固定区上限 300→240：两个表格是 3:2 分配，
+        #    给太多高度也只是让「线程级 CPU」多显示几行，
+        #    不如留给上方的采样控制区。
+        _MIN_CANVAS_H = 230     # 上方滚动区的保底高度
+        # ⚠️ v5.4.16：上限 240 → 320。
+        #    工作区 454px 时用不到这个上限（454-230=224）；
+        #    但折叠终端后工作区变成 634px，
+        #    上限 240 会让固定区白拿 394px 的滚动区，
+        #    表格却只有 40px 数据区（2 行）。
+        #    放到 320 → 表格数据区 ~90px（5 行），上方仍留 314px。
+        _MAX_FIXED_H = 320      # 固定区的上限（表格再高也没意义）
         _last_fixed_h = [300]
 
         def _on_holder_configure(_e):
@@ -1178,9 +1226,9 @@ class LayoutV4:
         self.app._perf_all_packages = []
 
         ttk.Button(pkg_row, text="刷新", command=self.app.refresh_perf_package_list,
-                   style='Secondary.TButton', width=6).pack(side=tk.LEFT, padx=(0, 6))
+                   style='Secondary.TButton', width=0).pack(side=tk.LEFT, padx=(0, 6))
         ttk.Button(pkg_row, text="当前", command=self.app.get_current_package_for_perf,
-                   style='Secondary.TButton', width=6).pack(side=tk.LEFT, padx=(0, 12))
+                   style='Secondary.TButton', width=0).pack(side=tk.LEFT, padx=(0, 12))
 
         self._label(pkg_row, text="间隔", fg_key='fg_muted', bg_key='bg_app', font=(FONT_UI, FS_MD)).pack(side=tk.LEFT, padx=(0, 6))
 
@@ -1283,9 +1331,9 @@ class LayoutV4:
         self._baseline_combo.bind('<<ComboboxSelected>>', self._on_baseline_selected)
 
         ttk.Button(base_row, text="刷新基线", command=self._refresh_perf_baseline_list,
-                   style='Secondary.TButton', width=8).pack(side=tk.LEFT, padx=(0, 6))
+                   style='Secondary.TButton', width=0).pack(side=tk.LEFT, padx=(0, 6))
         ttk.Button(base_row, text="存为基线", command=self.app.save_perf_baseline,
-                   style='Secondary.TButton', width=8).pack(side=tk.LEFT, padx=(0, 6))
+                   style='Secondary.TButton', width=0).pack(side=tk.LEFT, padx=(0, 6))
 
         self.app.perf_baseline_label = self._label(
             base_row, text="", fg_key='fg_dim', bg_key='bg_app',
@@ -1374,6 +1422,16 @@ class LayoutV4:
         self.theme.register(_col_r, 'canvas')
 
         _wrap2, content2 = self._section(_col_l, "采样明细", "最新在上，最近 30 条")
+        # ⚠️ v5.4.16：让这张表**吃掉固定区的多余高度**。
+        #    `_section` 的 wrap/content 默认是 fill=tk.X ——
+        #    **只填宽、不填高** → 固定区从 224px 长到 320px 时，
+        #    多出来的空间全留在 grid 单元格里，
+        #    表格数据区纹丝不动（实测 37px → 40px）。
+        #    这里局部改成 fill=BOTH（不能改 _section 本身 ——
+        #    其它页面的 section 挂在滚动 body 下，fill=BOTH 会让它们
+        #    全部撑到整页高度）。
+        _wrap2.pack_configure(fill=tk.BOTH, expand=True)
+        content2.pack_configure(fill=tk.BOTH, expand=True)
 
         samples_card = tk.Frame(content2, bg=self.theme.color('bg_panel'),
                                 highlightbackground=self.theme.color('line'),
@@ -1395,11 +1453,25 @@ class LayoutV4:
         self.app.perf_samples_table = FastTable(
             samples_card, columns=sample_cols, theme=self.theme)
         self.app.perf_samples_table.pack(fill=tk.BOTH, expand=True)
+        # ⚠️ v5.4.16：**关掉尺寸传播**（修表头被裁 + 第二个表被挤出容器）
+        #    FastTable 内部数据区的请求高度是 265px，
+        #    两个表加起来 ~620px ≫ 固定区的 224px
+        #    → grid 按请求高度分配 → 溢出 →
+        #      「采样明细」的表头被压到 12px（req 20px）只显示一半，
+        #      「线程级 CPU」的容器直接跑到 y=-385（在可视区之外）。
+        #    关掉传播后 FastTable 的请求高度 = 下面显式给的 60px，
+        #    两个 section 的请求总和 (91×2=182px) < 可用 214px
+        #    → grid 的 3:2 权重终于能生效，按比例分配。
+        self.app.perf_samples_table.pack_propagate(False)
+        self.app.perf_samples_table.configure(height=60)
         # 兼容旧代码路径（clear_performance_data 等仍按 tree 的 API 调）
         self.app.perf_samples_tree = self.app.perf_samples_table
 
         # ── 线程表 ────────────────────────────────────────────
         _wrap3, content3 = self._section(_col_r, "线程级 CPU", "点击表头排序")
+        # ⚠️ v5.4.16：同 _wrap2 —— 让线程表吃掉多余高度
+        _wrap3.pack_configure(fill=tk.BOTH, expand=True)
+        content3.pack_configure(fill=tk.BOTH, expand=True)
 
         thread_card = tk.Frame(content3, bg=self.theme.color('bg_panel'),
                                highlightbackground=self.theme.color('line'),
@@ -1417,6 +1489,10 @@ class LayoutV4:
             on_sort=lambda key, rev: self.app._on_perf_thread_sort(
                 key, rev))
         self.app.perf_thread_table.pack(fill=tk.BOTH, expand=True)
+        # ⚠️ v5.4.16：同 perf_samples_table —— 关掉尺寸传播，
+        #    否则请求高度 265px 会把整个固定区撑爆。
+        self.app.perf_thread_table.pack_propagate(False)
+        self.app.perf_thread_table.configure(height=60)
         self.app.perf_thread_tree = self.app.perf_thread_table
 
 
@@ -1568,10 +1644,10 @@ class LayoutV4:
         # ── 系统按键 ──────────────────────────────────────────
         _wrap4, content4 = self._section(body, "系统按键")
 
-        # ⚠️ width=6：这一行有 6 个按钮，默认宽度（ttk 20 字符 = 118px）
-        #    放不下，最后一个「静音」会被压成半截。
-        #    「音量 +」文字实测 40px + padding 24px = 64px，
-        #    6 字符足够（不截断），整行 6×76+48 = 504px 稳稳放下。
+        # ⚠️ v5.4.16：width=0（按文字自适应）。
+        #    原来用 width=6（字符数）是因为默认的 20 字符 = 118px 放不下 6 个按钮。
+        #    现在按钮按文字宽度自适应（实测「音量 +」70px、「静音」56px），
+        #    整行 6 个只占 ~328px，稳稳放下。
         self._btn_row(content4, [
             ("返回", "key_back", "secondary"),
             ("主页", "key_home", "secondary"),
@@ -1579,7 +1655,7 @@ class LayoutV4:
             ("音量 +", "key_volume_up", "secondary"),
             ("音量 -", "key_volume_down", "secondary"),
             ("静音", "key_mute", "secondary"),
-        ], width=6)
+        ])
 
         # ── 电源与锁屏 ────────────────────────────────────────
         _wrap5, content5 = self._section(body, "电源与锁屏")
@@ -1612,7 +1688,7 @@ class LayoutV4:
 
         ttk.Button(
             script_row, text="浏览", command=self.app.browse_script,
-            style='Secondary.TButton', width=8,
+            style='Secondary.TButton', width=0,
         ).pack(side=tk.LEFT)
 
         # ── 执行 ──────────────────────────────────────────────
@@ -1692,26 +1768,26 @@ class LayoutV4:
                     font=(FONT_UI, FS_MD, 'bold')).pack(side=tk.LEFT, padx=(10, 0))
 
         ttk.Button(head, text="清空", command=self._clear_output,
-                   style='Compact.TButton', width=5).pack(side=tk.RIGHT, padx=(10, 2))
+                   style='Compact.TButton', width=0).pack(side=tk.RIGHT, padx=(10, 2))
 
         # ⚠️ v5.4.8：导出/复制**跟着「只看错误」过滤** ——
         #    提示里说明，避免用户以为导出的一定是全量
         _btn_export = ttk.Button(head, text="导出", command=self._export_log,
-                                 style='Compact.TButton', width=5)
+                                 style='Compact.TButton', width=0)
         _btn_export.pack(side=tk.RIGHT, padx=2)
         self._attach_tip(_btn_export,
                          "导出终端内容到文件\n"
                          "勾选「只看错误」时只导出错误行")
 
         _btn_copy = ttk.Button(head, text="复制", command=self._copy_all_output,
-                               style='Compact.TButton', width=5)
+                               style='Compact.TButton', width=0)
         _btn_copy.pack(side=tk.RIGHT, padx=2)
         self._attach_tip(_btn_copy,
                          "复制终端内容到剪贴板\n"
                          "勾选「只看错误」时只复制错误行")
 
         ttk.Button(head, text="▴", command=self._toggle_terminal,
-                   style='Ghost.TButton', width=3).pack(side=tk.RIGHT, padx=(2, 8))
+                   style='Ghost.TButton', width=0).pack(side=tk.RIGHT, padx=(2, 8))
 
         # ── 关键字搜索 ──────────────────────────────────────────
         # ⚠️ v5.4.14：文案从「搜索」改成「关键字」——
@@ -1768,7 +1844,7 @@ class LayoutV4:
                     font=(FONT_UI, FS_SM)).pack(side=tk.LEFT, padx=(14, 4))
         self._font_size_btns = {}
         for _txt, _px in (('小', -12), ('中', -15), ('大', -18)):
-            _b = ttk.Button(head, text=_txt, width=2,
+            _b = ttk.Button(head, text=_txt, width=0,
                             style='Compact.TButton',
                             command=lambda px=_px: self._set_terminal_font_size(px))
             _b.pack(side=tk.LEFT, padx=1)
@@ -2024,8 +2100,11 @@ class LayoutV4:
 
     def _search_btn(self, parent, text, command, tooltip):
         """带 tooltip 的紧凑搜索按钮"""
+        # ⚠️ v5.4.16：width=0（按文字自适应）。
+        #    原来 width=3（字符数）→ 一个「▼」图标按钮占 44px，
+        #    而图标本身只有 ~13px。
         btn = ttk.Button(parent, text=text, command=command,
-                         style='Ghost.TButton', width=3)
+                         style='Ghost.TButton', width=0)
         btn.pack(side=tk.LEFT, padx=1)
         self._attach_tip(btn, tooltip)
         return btn

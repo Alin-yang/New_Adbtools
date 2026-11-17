@@ -186,8 +186,18 @@ check("底部固定区用 grid（不是 pack）",
       '_fixed.grid(row=1, column=0, sticky=tk.NSEW)' in _layout_src)
 # ⚠️ v5.4.12：底部区必须**显式给高度** + 关掉尺寸传播，
 #    否则会按内容请求高度（680px）把上方 Canvas 挤成 1px
+# ⚠️ v5.4.16：高度改成**自适应**（见 _MIN_CANVAS_H / _MAX_FIXED_H）。
+#    写死的 300px 在工作区只有 454px 时 → Canvas 只剩 154px，
+#    「开始监控」那行按钮被裁掉一半（截图里一直能看到半个按钮）。
 check("底部固定区有显式高度（避免抢空间）",
-      'height=300' in _layout_src)
+      'height=240' in _layout_src)
+check("底部固定区高度是自适应的（按工作区实际高度算）",
+      '_MIN_CANVAS_H' in _layout_src and '_MAX_FIXED_H' in _layout_src)
+# ⚠️ 上方滚动区的保底高度必须够放下「采样控制」整块，
+#    否则按钮行会被固定区裁掉半截（v5.4.15 的实测回归）。
+check("上方滚动区保底 ≥ 230px（采样控制区完整可见）",
+      '_MIN_CANVAS_H = 230' in _layout_src,
+      [l for l in _layout_src.splitlines() if '_MIN_CANVAS_H =' in l])
 check("底部固定区关闭了 pack 尺寸传播",
       '_fixed.pack_propagate(False)' in _layout_src)
 check("采样表在固定区里（不是 body）",

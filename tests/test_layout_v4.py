@@ -273,6 +273,192 @@ check("展开后终端行高恢复",
 check("展开后顶栏折叠按钮再次隐藏",
       not lay.collapse_btn.winfo_ismapped())
 
+# ── 5c. 按钮紧凑化（v5.4.16）───────────────────────────────
+# ⚠️ 本次改造的核心护栏。
+#    根因：ttk.Button 的 width 单位是**字符数**，默认 20。
+#    不显式给 width=0 → 每个按钮都被撑成 118px，
+#    **跟文字长度完全无关**（实测「浏览」26px 和
+#    「导出 Monkey 日志」110px 都是 118px）。
+#    全站 74 个按钮总占宽 8264px → 5329px（省 35.5%）。
+import tkinter.font as _tkfont
+
+
+def _walk_all(w, depth=0, out=None, maxdepth=14):
+    if out is None:
+        out = []
+    if depth > maxdepth:
+        return out
+    for c in w.winfo_children():
+        out.append(c)
+        _walk_all(c, depth + 1, out, maxdepth)
+    return out
+
+
+def _panel_body(key):
+    """取某页滚动 Canvas 里的内容 frame"""
+    lay.switch_nav(key)
+    pump()
+    holder = lay.panels.get(key)
+    if holder is None:
+        return None
+    cvs = [c for c in holder.winfo_children() if c.winfo_class() == 'Canvas']
+    if not cvs:
+        return holder
+    ch = cvs[0].winfo_children()
+    return ch[0] if ch else holder
+
+
+def _panel_buttons(key):
+    body = _panel_body(key)
+    if body is None:
+        return []
+    return [c for c in _walk_all(body) if c.winfo_class() == 'TButton']
+
+
+def _section_btn_rows(key, title):
+    """找某个分组标题下的按钮行列表（行 = 直接装按钮的 Frame）"""
+    body = _panel_body(key)
+    if body is None:
+        return None
+    lbl = None
+    for w in _walk_all(body):
+        if w.winfo_class() != 'Label':
+            continue
+        try:
+            if str(w.cget('text')) == title:
+                lbl = w
+                break
+        except Exception:
+            pass
+    if lbl is None:
+        return None
+    # label -> head -> wrap(section)
+    try:
+        wrap = lbl.master.master
+    except Exception:
+        return None
+    rows = []
+    for c in wrap.winfo_children():
+        if c.winfo_class() != 'Frame':
+            continue
+        sub = [k for k in c.winfo_children()
+               if k.winfo_class() == 'Frame'
+               and any(x.winfo_class() == 'TButton' for x in k.winfo_children())]
+        if sub:
+            rows = sub
+    return rows
+
+
+_all_btns = []
+for _k in lay.PANEL_BUILDERS:
+    _all_btns += _panel_buttons(_k)
+
+check("各页面板按钮都能找到（>60 个）", len(_all_btns) > 60, str(len(_all_btns)))
+
+# ① 宽度不被「字符数」撑起
+_bad_w = []
+for _b in _all_btns:
+    try:
+        if int(_b.cget('width')) != 0:
+            _bad_w.append((str(_b.cget('text')), str(_b.cget('width'))))
+    except Exception:
+        pass
+check("面板按钮 width=0（不被 ttk 默认 20 字符撑起）",
+      not _bad_w, str(_bad_w[:5]))
+
+# ② 宽度随文字自适应，且不截断
+#    判据：文字实测宽 + 12 ≤ 按钮宽 ≤ 文字实测宽 + 40
+#    （下限 = 至少留出 padding；上限 = 不能像以前那样恒定 118px）
+_bad_size = []
+for _b in _all_btns:
+    try:
+        _txt = str(_b.cget('text'))
+        _st = str(_b.cget('style'))
+        _fsty = root.tk.call('ttk::style', 'lookup', _st, '-font')
+        _f = _tkfont.Font(root=root, font=_fsty) if _fsty else _tkfont.Font(root=root)
+        _tw = _f.measure(_txt)
+        _bw = _b.winfo_reqwidth()
+        if not (_tw + 12 <= _bw <= _tw + 40):
+            _bad_size.append((_txt, _tw, _bw))
+    except Exception as e:
+        _bad_size.append((str(_b.cget('text')), 'EXC', str(e)))
+check("按钮宽度按文字自适应（无固定 118px）且文字不截断",
+      not _bad_size, str(_bad_size[:5]))
+
+# ③ 全站按钮总占宽防退化
+_total_bw = sum(b.winfo_reqwidth() for b in _all_btns)
+check("全站面板按钮总占宽 < 5600px（防 width 退化）",
+      _total_bw < 5600, f"{_total_bw}px / {len(_all_btns)} 个")
+
+# ④ 三处多行分组已合并成一行（纵向各省 39~78px）
+for _key, _title in (('install', '应用信息与进程'),
+                      ('diagnose', '日志捕获'),
+                      ('device', '系统操作')):
+    _rows = _section_btn_rows(_key, _title)
+    check(f"{_title} 只有 1 行按钮（多行已合并）",
+          _rows is not None and len(_rows) == 1,
+          f"rows={len(_rows) if _rows is not None else 'None'}")
+
+# ⑤ 分隔线：合并后组间的子分组语义靠竖线保留
+_sep_total = 0
+for _k in lay.PANEL_BUILDERS:
+    _body = _panel_body(_k)
+    if _body is None:
+        continue
+    _sep_total += len([w for w in _walk_all(_body)
+                        if getattr(w, '_is_btn_sep', False)])
+check("分组之间插了分隔线（共 4 条：安装1+诊断1+设备2）",
+      _sep_total == 4, str(_sep_total))
+
+# ⑥ 终端工具栏按钮也压扁（原来 width=5 字符 = 53px）
+_term_btns = [c for c in _walk_all(lay.terminal) if c.winfo_class() == 'TButton']
+_bad_t = [str(b.cget('text')) for b in _term_btns
+          if str(b.cget('width')) not in ('0',)]
+check("终端工具栏按钮也 width=0", not _bad_t, str(_bad_t[:5]))
+check("终端工具栏按钮数量正常（≥8 个）",
+      len(_term_btns) >= 8, str(len(_term_btns)))
+
+# ⑦ 顶栏分隔线要画满整宽
+#    ⚠️ pack 按调用顺序分配空间 —— 分隔线最后 pack 只能拿到剩余的
+#    ~270px（实测画到 994px 就断）。必须第一个 pack。
+_hl = [w for w in lay.topbar.winfo_children()
+       if w.winfo_class() == 'Frame' and w.winfo_reqheight() == 1]
+check("顶栏分隔线存在", len(_hl) >= 1, str(len(_hl)))
+if _hl:
+    check("顶栏分隔线画满整宽（>90%）",
+          _hl[0].winfo_width() > lay.topbar.winfo_width() * 0.9,
+          f"{_hl[0].winfo_width()} / {lay.topbar.winfo_width()}")
+
+# ── 5d. 性能页固定底区不裁切上方内容（v5.4.16）────────────
+# ⚠️ v5.4.15 的既有回归：底部固定区把上方滚动 Canvas 挤到只剩 180px，
+#    而「开始监控/停止/清空数据」那一行的底部在 y=201
+#    → 被裁掉 21px → 按钮**只显示上半截**（截图里一直能看到）。
+#    v5.4.16：Canvas 保底 180 → 230px，固定区上限 300 → 240px。
+lay.switch_nav('perf')
+pump()
+_pf = lay.panels.get('perf')
+_pcv = None
+if _pf is not None:
+    _cvs = [c for c in _pf.winfo_children() if c.winfo_class() == 'Canvas']
+    _pcv = _cvs[0] if _cvs else None
+check("性能页有上方滚动 Canvas", _pcv is not None)
+if _pcv is not None:
+    check("性能页上方滚动区 ≥ 230px（采样控制区要放得下）",
+          _pcv.winfo_height() >= 230, f"{_pcv.winfo_height()}px")
+    _pbody = _pcv.winfo_children()[0] if _pcv.winfo_children() else None
+    _ctrl = None
+    if _pbody is not None:
+        for _w in _walk_all(_pbody):
+            if _w.winfo_class() == 'TButton' and str(_w.cget('text')) == '开始监控':
+                _ctrl = _w.master
+                break
+    check("性能页能找到采样控制按钮行", _ctrl is not None)
+    if _ctrl is not None:
+        _bottom = (_ctrl.winfo_rooty() - _pcv.winfo_rooty()) + _ctrl.winfo_height()
+        check("采样控制按钮行完整可见（不被固定区裁切）",
+              _bottom <= _pcv.winfo_height(),
+              f"底部 y={_bottom} vs Canvas 高 {_pcv.winfo_height()}")
+
 # ── 5b. 终端横向化配套（v5.4.15）────────────────────────────
 # ⚠️ 这三条是本次改造的核心护栏：
 #    ① wrap=none（长行不折行）

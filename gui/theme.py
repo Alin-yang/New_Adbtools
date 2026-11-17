@@ -377,7 +377,15 @@ class ThemeManager:
                         foreground=t['accent_fg'], font=(FONT_UI, FS_MD),
                         bordercolor=t['accent'], lightcolor=t['accent'],
                         darkcolor=t['accent'], relief='flat',
-                        borderwidth=1, padding=(12, 6),
+                        borderwidth=1, padding=(8, 5),
+                        # ⚠️ width=0（v5.4.16）：ttk.Button 的 width 单位是**字符数**，
+                        #    不设时默认 20 → **每个按钮都被撑成 118px**，
+                        #    跟文字长度完全无关（实测「浏览」26px 和
+                        #    「导出 Monkey 日志」110px 都是 118px）。
+                        #    面板按钮一律 width=0 → 按文字实测宽度自适应。
+                        #    ⚠️ 显式传了 width= 的按钮（顶栏）不受影响 ——
+                        #    widget 级选项优先于 style 默认值。
+                        width=0,
                         focuscolor=t['accent'])
         style.map('Primary.TButton',
                   background=[('pressed', t['accent_hover']),
@@ -393,7 +401,8 @@ class ThemeManager:
                         bordercolor=t['btn_border'],
                         lightcolor=t['btn_border'],
                         darkcolor=t['btn_border'], relief='flat',
-                        borderwidth=1, padding=(10, 6),
+                        borderwidth=1, padding=(7, 4),
+                        width=0,          # 见 Primary.TButton 的 width=0 说明
                         focuscolor=t['btn_hover'])
         style.map('Secondary.TButton',
                   background=[('pressed', t['btn_pressed']),
@@ -409,7 +418,8 @@ class ThemeManager:
                         bordercolor=t['danger'],
                         lightcolor=t['danger'],
                         darkcolor=t['danger'], relief='flat',
-                        borderwidth=1, padding=(10, 6),
+                        borderwidth=1, padding=(7, 4),
+                        width=0,          # 见 Primary.TButton 的 width=0 说明
                         focuscolor=t['danger_hover'])
         style.map('Danger.TButton',
                   background=[('pressed', t['danger_hover']),
@@ -426,7 +436,8 @@ class ThemeManager:
                         bordercolor=t['btn_border'],
                         lightcolor=t['btn_border'],
                         darkcolor=t['btn_border'], relief='flat',
-                        borderwidth=1, padding=(12, 7),
+                        borderwidth=1, padding=(8, 5),
+                        width=0,          # 见 Primary.TButton 的 width=0 说明
                         focuscolor=t['btn_hover'])
         style.map('Action.TButton',
                   background=[('pressed', t['btn_pressed']),
@@ -444,7 +455,8 @@ class ThemeManager:
                         bordercolor=t['danger'],
                         lightcolor=t['danger'],
                         darkcolor=t['danger'], relief='flat',
-                        borderwidth=1, padding=(12, 7),
+                        borderwidth=1, padding=(8, 5),
+                        width=0,          # 见 Primary.TButton 的 width=0 说明
                         focuscolor=t['danger_hover'])
         style.map('ActionDanger.TButton',
                   background=[('pressed', t['danger_hover']),
@@ -488,6 +500,7 @@ class ThemeManager:
                         lightcolor=t['btn_border'],
                         darkcolor=t['btn_border'], relief='flat',
                         borderwidth=1, padding=(6, 3),
+                        width=0,          # 见 Primary.TButton 的 width=0 说明
                         focuscolor=t['btn_hover'])
         style.map('Compact.TButton',
                   background=[('pressed', t['btn_pressed']),
