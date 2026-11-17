@@ -78,7 +78,7 @@ class Config:
     #    性能页要放「固定区(两个表格) 300px + 上方滚动区 180px」= 480px。
     #    终端给 240 时工作区只剩 394px → 上方内容被挤到几乎看不见（实测回归）。
     #    用户要的是**横向**空间，不是纵向 → 默认给矮一点，需要时拖高。
-    TERMINAL_HEIGHT = 180
+    TERMINAL_HEIGHT = 240
     # 终端高度拖拽的上下限
     TERMINAL_MIN_HEIGHT = 120
     TERMINAL_MAX_HEIGHT = 520
@@ -101,7 +101,7 @@ class Config:
     # v5.2 = 修复精简 ROM / 慢设备上的安装失败（busybox 回退、动态超时、
     #        pm install 心跳、Success 即时判定）
     # v5.3 = 顶栏恢复「刷新」按钮 + 压缩连接/断开按钮宽度 + 修两处失效测试
-    APP_VERSION = "5.4.16"
+    APP_VERSION = "5.4.17"
 
     # 进度条配置
     PROGRESS_BAR_LENGTH = 150

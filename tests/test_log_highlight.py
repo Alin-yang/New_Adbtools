@@ -134,19 +134,93 @@ try:
     check('清空后标签被移除',
           len(_txt.tag_ranges('search_hit')) == 0)
 
-    # ── enabled=False → 不自动高亮 ─────────────────────────
-    hl.enabled = False
-    hl.set_keyword('ActivityManager')
+    # ── ★ v5.4.17：过滤语义全面升级 ─────────────────────────
+    #    ① 多关键字 AND（空格分隔）
+    hl.set_keyword('ActivityManager Second')
     _root.update()
-    check('enabled=False 时不扫描', len(hl.hits) == 0,
-          f'hits={len(hl.hits)}')
-    _txt.insert(tk.END, 'I/ActivityManager: new\n', 'info')
+    check('多关键字按 AND 匹配（都要命中才算命中行）', len(hl.hits) == 1,
+          f'hits={len(hl.hits)}（应 1）')
+
+    #    ② 排除 -xxx
+    hl.set_keyword('ActivityManager -Second')
     _root.update()
-    check('enabled=False 时新行不自动高亮', len(hl.hits) == 0,
-          f'hits={len(hl.hits)}')
+    check('排除语法生效（-xxx 命中就不算）', len(hl.hits) == 1,
+          f'hits={len(hl.hits)}（应 1）')
+
+    #    ③ OR（竖线）
+    hl.set_keyword('ActivityManager|Second')
+    _root.update()
+    check('OR 语法生效（| 分隔任一命中即可）', len(hl.hits) == 2,
+          f'hits={len(hl.hits)}（应 2）')
+
+    #    ④ 跨写入边界不漏匹配（v5.4.14 时代的 bug）
+    _txt.delete('1.0', tk.END)
+    hl.set_keyword('')
+    _txt.insert(tk.END, 'aaa Excep')
+    _root.update()
+    hl.set_keyword('Exception')
+    _root.update()
+    check('未写完的行（无换行）先不判定', len(hl.hits) == 0,
+          f'hits={len(hl.hits)}（应 0）')
+    _txt.insert(tk.END, 'tion bbb\n', 'info')
+    _root.update()
+    check('★ 跨写入边界的关键字不漏匹配', len(hl.hits) == 1,
+          f'hits={len(hl.hits)}（应 1）')
+
+    #    ⑤ 一行多个命中 → 仍算 1 行（▼▲ 按行跳）
+    _txt.delete('1.0', tk.END)
+    hl.set_keyword('')
+    _txt.insert(tk.END, 'error error error\nplain\nerror again\n', 'info')
+    _root.update()
+    hl.set_keyword('error')
+    _root.update()
+    check('一行多个命中只算 1 行', len(hl.hits) == 2,
+          f'hits={len(hl.hits)}（应 2）')
+
+    #    ⑥ 整词匹配
+    hl.set_options(whole_word=True)
+    _root.update()
+    check('整词模式生效（error 不命中 errors）',
+          len(hl.hits) == 2, f'hits={len(hl.hits)}（应 2）')
+    hl.set_options(whole_word=False)
+
+    #    ⑦ 大小写敏感
+    _txt.delete('1.0', tk.END)
+    hl.set_keyword('')
+    _txt.insert(tk.END, 'error\nERROR\n', 'info')
+    _root.update()
+    # ⚠️ 顺序：先设关键字，再切选项 ——
+    #    set_options 只在「有关键字」时才重扫（keyword 为空无从重扫）
+    hl.set_keyword('error')
+    _root.update()
+    hl.set_options(case_sensitive=True)
+    _root.update()
+    check('区分大小写模式生效', len(hl.hits) == 1,
+          f'hits={len(hl.hits)}（应 1）')
+    hl.set_options(case_sensitive=False)
+    _root.update()
+    check('取消区分大小写后恢复 2 行命中', len(hl.hits) == 2,
+          f'hits={len(hl.hits)}（应 2）')
+
+    #    ⑧ 正则
+    hl.set_options(use_regex=True)
+    _root.update()
+    check('正则模式生效（e.*r 匹配两行）', len(hl.hits) == 2,
+          f'hits={len(hl.hits)}（应 2）')
+    hl.set_options(use_regex=False)
+
+    #    ⑨ 性能：命中多时不能卡死（v5.4.14 实测 3000 命中 >25s）
+    import time
+    _txt.delete('1.0', tk.END)
+    hl.set_keyword('')
+    _txt.insert(tk.END, ('hit ' * 3000) + '\n', 'info')
+    _root.update()
+    _t0 = time.time()
+    hl.set_keyword('hit')
+    _dt = time.time() - _t0
+    check('★ 3000 个命中不卡死（< 2 秒）', _dt < 2.0, f'{_dt:.2f}s')
 
     # ── ★ 还原 insert ──────────────────────────────────────
-    hl.enabled = True
     hl.uninstall()
     check('能还原 insert', not hl._installed)
 
@@ -267,7 +341,13 @@ _lay_src = io.open(os.path.join(_PROJ, 'gui', 'layout_v4.py'),
 check('布局初始化了高亮器', '_init_log_highlighter' in _lay_src)
 check('有关键字变化的防抖（150ms）',
       'after(\n            150' in _lay_src or '150, self._apply_log_keyword' in _lay_src)
-check('有「实时高亮」开关', 'log_highlight_var' in _lay_src)
+# ⚠️ v5.4.17：**删掉「实时高亮」开关**（用户要求）
+#    高亮本来就是默认行为，不该有开关。
+check('已移除「实时高亮」开关', 'log_highlight_var' not in _lay_src)
+#    换成日志过滤常用的三个选项
+check('有「正则」选项', 'log_regex_var' in _lay_src)
+check('有「大小写」选项', 'log_case_var' in _lay_src)
+check('有「整词」选项', 'log_whole_var' in _lay_src)
 # ⚠️ v5.4.15：终端从「右侧 300px 竖条」改成「底部 1060px 横条」，
 #    两个复选框的**位置变了**（从底部脚手架挪到第 1 行工具栏）。
 #    但**原意图不变**：
@@ -275,10 +355,13 @@ check('有「实时高亮」开关', 'log_highlight_var' in _lay_src)
 #      ② 「实时高亮」在主位、「只看错误」在次位
 #      ③ 控件不能被挤掉（宽度不够时会被裁）
 #    守护方式：从「查旧字符串」改成「查新结构 + 运行时验证」。
-check('「只看错误」与「实时高亮」在同一行（头部工具栏）',
+# ⚠️ v5.4.17：过滤选项 + 「只看错误」都在头部工具栏同一行
+check('「只看错误」与过滤选项在同一行（头部工具栏）',
       'head, text="只看错误"' in _lay_src
-      and 'head, text="实时高亮"' in _lay_src,
-      '两个复选框应在同一行，主位给实时高亮')
+      and 'head, text="正则"' in _lay_src
+      and 'head, text="大小写"' in _lay_src
+      and 'head, text="整词"' in _lay_src,
+      '四个复选框应在同一行')
 # ⚠️ 不再需要「底部两行」——横条够宽，一个 head 行放得下。
 check('终端底部不再有独立的 foot 两行结构',
       'foot_row1' not in _lay_src and 'foot_row2' not in _lay_src,

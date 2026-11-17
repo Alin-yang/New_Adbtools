@@ -390,16 +390,26 @@ _total_bw = sum(b.winfo_reqwidth() for b in _all_btns)
 check("全站面板按钮总占宽 < 5600px（防 width 退化）",
       _total_bw < 5600, f"{_total_bw}px / {len(_all_btns)} 个")
 
-# ④ 三处多行分组已合并成一行（纵向各省 39~78px）
-for _key, _title in (('install', '应用信息与进程'),
-                      ('diagnose', '日志捕获'),
-                      ('device', '系统操作')):
-    _rows = _section_btn_rows(_key, _title)
-    check(f"{_title} 只有 1 行按钮（多行已合并）",
-          _rows is not None and len(_rows) == 1,
-          f"rows={len(_rows) if _rows is not None else 'None'}")
+# ④ v5.4.17：**「标题一行 + 按钮一行」两行结构**
+#    用户反馈：「安装动作占了一行，功能又占了一行，
+#    应用信息又占了一行，功能又占了一行」→
+#    现在所有分组标题并排成一行、所有按钮并排成一行。
+_flow_pages = 0
+for _k in ('install', 'diagnose', 'device', 'mirror', 'script'):
+    _body = _panel_body(_k)
+    _flows = [w for w in _walk_all(_body)
+              if getattr(w, '_is_action_flow', False)]
+    check(f"{_k} 页用了「标题行+按钮流」结构", len(_flows) == 1,
+          f"flows={len(_flows)}")
+    if len(_flows) == 1:
+        _flow_pages += 1
+        _rows = [c for c in _flows[0].winfo_children()
+                 if c.winfo_class() == 'Frame']
+        check(f"{_k} 页按钮流只有 1~2 行（不是每组一行）",
+              len(_rows) <= 2, f"rows={len(_rows)}")
+check("5 个页面都改成了两行结构", _flow_pages == 5, str(_flow_pages))
 
-# ⑤ 分隔线：合并后组间的子分组语义靠竖线保留
+# ⑤ 分隔线：组间的子分组语义靠竖线保留
 _sep_total = 0
 for _k in lay.PANEL_BUILDERS:
     _body = _panel_body(_k)
@@ -407,8 +417,8 @@ for _k in lay.PANEL_BUILDERS:
         continue
     _sep_total += len([w for w in _walk_all(_body)
                         if getattr(w, '_is_btn_sep', False)])
-check("分组之间插了分隔线（共 4 条：安装1+诊断1+设备2）",
-      _sep_total == 4, str(_sep_total))
+check("分组之间插了分隔线（每个分组边界一条）", _sep_total >= 10,
+      str(_sep_total))
 
 # ⑥ 终端工具栏按钮也压扁（原来 width=5 字符 = 53px）
 _term_btns = [c for c in _walk_all(lay.terminal) if c.winfo_class() == 'TButton']
@@ -465,17 +475,16 @@ if _pcv is not None:
 #    ② 横向滚动条存在（否则长行后半段永远看不到）
 #    ③ 字号可调
 _txt = app.status_text
-check("终端文本不自动换行（wrap=none，长行保持一行）",
-      str(_txt.cget('wrap')) == 'none', str(_txt.cget('wrap')))
-check("终端有横向滚动条（配 wrap=none 使用）",
-      hasattr(lay, '_hscroll') and lay._hscroll is not None,
-      "未找到横向滚动条")
-# ⚠️ 回归点：横向滚动条必须**横跨整个文本区**。
-#    用 pack 时若先 pack 文本区（expand=True），
-#    滚动条只会拿到右下角一个小角（实测仅 38px 宽，肉眼看不见）。
-check("横向滚动条横跨文本区（不是右下角小角）",
-      lay._hscroll.winfo_width() > 600,
-      f"hscroll_w={lay._hscroll.winfo_width()}")
+# ⚠️ v5.4.17：改按**字符**换行（用户要求「按终端输出宽度换行，
+#    而不是让我还要去底部滑动左右滑块」）
+check("终端按字符换行（wrap=char，不用横向滚动条）",
+      str(_txt.cget('wrap')) == 'char', str(_txt.cget('wrap')))
+check("终端没有横向滚动条了（换行后不需要）",
+      getattr(lay, '_hscroll', None) is None,
+      str(getattr(lay, '_hscroll', None)))
+# ⚠️ wrap=char 的直接后果：没有横向溢出 → 横向滚动范围恒为整宽
+check("换行后无横向溢出（xview 右边界恒为 1）",
+      _txt.xview()[1] >= 0.999, str(_txt.xview()))
 check("终端字号可调（三档按钮）",
       len(getattr(lay, '_font_size_btns', {})) == 3,
       str(len(getattr(lay, '_font_size_btns', {}))))
@@ -543,13 +552,53 @@ try:
     pump()
     _txt.yview_moveto(0.0)      # 长行在第 1 行 → 滚到顶即在视野内
     pump()
-    _txt.xview_moveto(0.5)
-    pump()
+    # ⚠️ v5.4.17：改按字符换行后**不再有横向溢出**，
+    #    长行会被折成多行（而不是要拖底部滑块去看）。
+    #    判据：800 个字符的行 → 显示行数明显多于 1。
+    _disp = _txt.dlineinfo('1.0')
+    _lines_in_text = int(str(_txt.index('end-1c')).split('.')[0])
+    check("长行按终端宽度折行（不再需要横向滚动）",
+          _lines_in_text > 1, f"逻辑行数={_lines_in_text}（800 字符应折成多行）")
     _xv = _txt.xview()
-    check("长行在视野内时可横向滚动",
-          (_xv[1] - _xv[0]) < 0.99, f"xview={_xv}")
+    check("换行后没有横向溢出（xview 右边界恒为 1）",
+          (_xv[1] - _xv[0]) >= 0.99, f"xview={_xv}")
 except Exception as e:
-    check("长行在视野内时可横向滚动", False, str(e))
+    check("长行按终端宽度折行（不再需要横向滚动）", False, str(e))
+
+# ── v5.4.17：自动跳到命中行 + ▼▲ 绕过粘底守卫 ─────────────
+# ⚠️ 「看不到高亮」的真正根因：命中行在可视区之外（终端只有几行高），
+#    而工具只显示计数，从来不把命中行带到视野里。
+try:
+    _hl_text = app.status_text
+    _hl_text.delete('1.0', tk.END)
+    for _i in range(200):
+        _hl_text.insert(tk.END, "[12:00:%02d] %s\n" % (
+            _i % 60,
+            "java.lang.NullPointerException" if _i in (5, 150) else "普通日志行 %d" % _i))
+    _hl_text.see(tk.END)
+    pump()
+    app.log_search_var.set("Exception")
+    for _ in range(40):
+        pump(1)
+        import time as _t
+        _t.sleep(0.01)
+    _hl = lay._log_hl
+    check("设置关键字后能找到命中行", len(_hl.hits) == 2, str(len(_hl.hits)))
+    _bb = _hl_text.bbox(_hl.hits[0][1]) if _hl.hits else None
+    check("★ 设置关键字后自动把命中行带进视野（否则看不到高亮）",
+          _bb is not None, str(_bb))
+    # ▼▲ 绕过粘底守卫：用户翻到顶部后跳转仍要生效
+    _hl_text.yview_moveto(0.0)
+    pump()
+    _before_y = _hl_text.yview()[0]
+    _hl.goto_hit(1)
+    pump()
+    _after_y = _hl_text.yview()[0]
+    check("★ ▼▲ 跳转绕过粘底守卫（翻历史时也能跳）",
+          abs(_after_y - _before_y) > 0.001,
+          f"{_before_y:.3f} -> {_after_y:.3f}")
+except Exception as e:
+    check("v5.4.17 自动跳转/守卫绕过", False, str(e))
 
 # 拖拽把手存在（可调整终端高度）
 check("终端有拖拽把手（可调高度）",

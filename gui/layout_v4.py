@@ -886,6 +886,154 @@ class LayoutV4:
                 btn.pack(side=tk.LEFT, padx=(0, 8))
         return row
 
+    # ------------------------------------------------------------------
+    # 功能按钮组：「标题一行 + 按钮一行（横向流动）」
+    # ------------------------------------------------------------------
+    def _action_groups(self, parent, groups, gap=6, pady=(0, 14)):
+        """把多个功能分组排成**两行**：标题一行、按钮一行
+
+        groups = [(分组标题, [(按钮文本, 方法名, 类型), ...]), ...]
+
+        ⚠️ **为什么不是「每组两行」**（用户反馈的核心）：
+           原来每个分组独占「标题行 + 按钮行」→ 一个页面 3~4 组就是
+           6~8 行，纵向空间全被分组标题吃掉，右侧还空 250~530px。
+           现在**所有标题并排成一行、所有按钮并排成一行** →
+           固定 2 行，横向铺满、纵向省出来给终端。
+
+           实测（工作区可用 1007px，按钮已压到 width=0）：
+             安装应用  4 行 → 2 行（11 个按钮一行排完，占 905px）
+             问题诊断  6 行 → 2 行（12 个按钮，占 995px）
+             设备控制  6 行 → 2 行（16 个按钮，占 994px）
+             投屏控制  6 行 → 2 行（15 个按钮，占 912px）
+             脚本执行  4 行 → 2 行（7 个按钮，占 625px）
+
+        ⚠️ **按钮宽度必须先量后放**：
+           Tk 的控件**不能换父容器**（pack/grid 都跟创建时的父容器绑死），
+           所以「先按宽度分行、再建到对应行」做不到。
+           ✅ 解法：先在一个临时 Frame 里把按钮建一遍量宽度，
+              销毁后按量到的宽度分行重建。74 个按钮多建一次，
+              耗时可忽略（实测 < 5ms/页）。
+
+        ⚠️ **宽度变化要重排**：
+           窗口可以被用户拉宽/拉窄 → 行数会变
+           → 绑 <Configure>，宽度变化超过 30px 才重建（防抖）。
+        """
+        wrap = tk.Frame(parent, bg=self.theme.color('bg_app'))
+        wrap.pack(fill=tk.X, pady=pady)
+        self.theme.register(wrap, 'canvas')
+
+        # ── 第 1 行：各组标题并排（组间 1px 竖线）────────────
+        head = tk.Frame(wrap, bg=self.theme.color('bg_app'))
+        head.pack(fill=tk.X, pady=(0, 5))
+        self.theme.register(head, 'canvas')
+        for _i, (_title, _specs) in enumerate(groups):
+            if _i:
+                sep = tk.Frame(head, bg=self.theme.color('line'), width=1)
+                sep.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 10), pady=(4, 4))
+                self.theme.register(sep, 'sep')
+            self._label(head, text=_title, fg_key='fg_dim',
+                        bg_key='bg_app', font=(FONT_UI, FS_SM),
+                        ).pack(side=tk.LEFT, padx=(0, 10))
+
+        # ── 第 2 行：按钮（横向流动，占满整宽）───────────────
+        holder = tk.Frame(wrap, bg=self.theme.color('bg_app'))
+        holder.pack(fill=tk.X)
+        self.theme.register(holder, 'canvas')
+        # 标记：供测试断言「这一页用的是标题行 + 按钮流结构」
+        holder._is_action_flow = True
+
+        _state = {'width': 0, 'timer': None}
+
+        def _rebuild():
+            for _ch in holder.winfo_children():
+                _ch.destroy()
+            avail = holder.winfo_width()
+            if avail <= 1:
+                avail = self._content_width()
+            # ① 先建一遍量宽度
+            probe = tk.Frame(holder, bg=self.theme.color('bg_app'))
+            probe.pack_forget()
+            items = []
+            for _gi, (_title, _specs) in enumerate(groups):
+                for _text, _method, _kind in _specs:
+                    _b = self._btn(probe, _text, _method, _kind)
+                    if _b is None:
+                        continue
+                    items.append((_text, _method, _kind, _b.winfo_reqwidth()))
+            probe.destroy()
+            # ② 按宽度分行
+            rows = []
+            cur = []
+            x = 0
+            for _it in items:
+                _w = _it[3]
+                _need = _w if not cur else gap + _w
+                if cur and x + _need > avail:
+                    rows.append(cur)
+                    cur = []
+                    x = 0
+                    _need = _w
+                cur.append(_it)
+                x += _need
+            if cur:
+                rows.append(cur)
+            # ③ 建行 + 放按钮（组间插竖线）
+            for _ri, _r in enumerate(rows):
+                row = tk.Frame(holder, bg=self.theme.color('bg_app'))
+                row.pack(fill=tk.X, pady=(0, 4))
+                self.theme.register(row, 'canvas')
+                _prev_group = None
+                for _text, _method, _kind, _w in _r:
+                    _g = self._group_of(groups, _text, _method)
+                    if _prev_group is not None and _g != _prev_group:
+                        sep = tk.Frame(row, bg=self.theme.color('line'), width=1)
+                        sep.pack(side=tk.LEFT, fill=tk.Y,
+                                 padx=(0, gap + 4), pady=(6, 6))
+                        self.theme.register(sep, 'sep')
+                        sep._is_btn_sep = True
+                    _b = self._btn(row, _text, _method, _kind)
+                    if _b is not None:
+                        _b.pack(side=tk.LEFT, padx=(0, gap))
+                    _prev_group = _g
+
+        def _on_configure(_e):
+            w = holder.winfo_width()
+            if abs(w - _state['width']) < 30:
+                return
+            _state['width'] = w
+            if _state['timer'] is not None:
+                try:
+                    self.root_frame.after_cancel(_state['timer'])
+                except Exception:
+                    pass
+            _state['timer'] = self.root_frame.after(60, _rebuild)
+
+        holder.bind('<Configure>', _on_configure)
+        _rebuild()
+        return wrap, holder
+
+    @staticmethod
+    def _group_of(groups, text, method):
+        """按钮属于哪个分组（用于插组间分隔线）"""
+        for gi, (_title, specs) in enumerate(groups):
+            for (t, m, _k) in specs:
+                if t == text and m == method:
+                    return gi
+        return -1
+
+    def _content_width(self):
+        """内容区可用宽度（构建时容器还没布局时的估算）"""
+        try:
+            w = self.workspace.winfo_width()
+            if w > 100:
+                return w - 40
+        except Exception:
+            pass
+        try:
+            return int(Config.WINDOW_GEOMETRY.split('x')[0]) - Config.SIDEBAR_WIDTH - 60
+        except Exception:
+            return 1000
+
     # ================================================================
     # 面板：安装应用
     # ================================================================
@@ -927,31 +1075,26 @@ class LayoutV4:
             ver_row, state='readonly', font=(FONT_MONO, FSM_MD), style='App.TEntry')
         self.app.version_display.pack(side=tk.LEFT, fill=tk.X, expand=True)
 
-        # ── 安装动作 ──────────────────────────────────────────
-        _wrap2, content2 = self._section(body, "安装动作")
-
-        self._btn_row(content2, [
-            ("安装到设备", "force_install", "primary"),
-            ("卸载应用", "uninstall", "danger"),
-            ("清除缓存", "clear_cache", "secondary"),
-        ])
-
-        # ── 应用信息 ──────────────────────────────────────────
-        _wrap3, content3 = self._section(body, "应用信息与进程")
-
-        # ⚠️ v5.4.16：两行合并成一行，组间加竖线
-        #    原来第二行（启动/终止/资源占用）右侧空 637px，
-        #    合并后这一行 7 个按钮占 ~520px，仍放得下 1007px。
-        #    竖线保留「查询类 | 操作类」的子分组语义。
-        self._btn_row(content3, [
-            ("获取版本号", "get_version", "secondary"),
-            ("安装路径", "get_package_path", "secondary"),
-            ("当前包名", "get_package_name", "secondary"),
-            ("已安装列表", "package_list", "secondary"),
-            (self.BTN_SEP,),
-            ("启动应用", "start_app", "secondary"),
-            ("终止进程", "kill_app_process", "danger"),
-            ("资源占用", "get_app_resource_usage", "secondary"),
+        # ⚠️ v5.4.17：**标题一行 + 按钮一行**（用户反馈的核心诉求）
+        #    原来「安装动作」和「应用信息与进程」各占「标题行 + 按钮行」
+        #    → 共 4 行、右侧还空 250~530px。
+        #    现在所有标题并排成一行、所有按钮并排成一行 → 固定 2 行，
+        #    11 个按钮一行排完（占 905/1007px）。
+        self._action_groups(body, [
+            ("安装动作", [
+                ("安装到设备", "force_install", "primary"),
+                ("卸载应用", "uninstall", "danger"),
+                ("清除缓存", "clear_cache", "secondary"),
+            ]),
+            ("应用信息与进程", [
+                ("获取版本号", "get_version", "secondary"),
+                ("安装路径", "get_package_path", "secondary"),
+                ("当前包名", "get_package_name", "secondary"),
+                ("已安装列表", "package_list", "secondary"),
+                ("启动应用", "start_app", "secondary"),
+                ("终止进程", "kill_app_process", "danger"),
+                ("资源占用", "get_app_resource_usage", "secondary"),
+            ]),
         ])
 
         return holder
@@ -983,65 +1126,55 @@ class LayoutV4:
             style='Secondary.TButton', width=0,
         ).pack(side=tk.LEFT)
 
-        # ── 日志捕获 ──────────────────────────────────────────
-        _wrap2, content2 = self._section(body, "日志捕获")
-
-        # ⚠️ v5.4.16：两行合并成一行，组间加竖线
-        #    「实时日志流」原来是单独一行（右侧空 763px）。
+        # ⚠️ v5.4.17：**标题一行 + 按钮一行**
+        #    原来 4 个分组各占「标题行 + 按钮行」= 8 行，
+        #    每行右侧还空 250~830px。
+        #    现在 13 个按钮并排一行（占 995/1007px）→ 固定 2 行。
         # ⚠️ v5.4.14：**logcat 实时流** → 终端
-        #    「开始捕获」只写磁盘文件；这个把 logcat 实时打进终端，
+        #    「开始捕获」只写磁盘文件；「实时日志流」把 logcat 实时打进终端，
         #    配合搜索框的关键字高亮 → 边跑边筛。
-        self._btn_row(content2, [
-            ("开始捕获", "start_logcat", "primary"),
-            ("停止捕获", "stop_logcat", "danger"),
-            ("清除缓存", "log_clear", "secondary"),
-            (self.BTN_SEP,),
-            ("实时日志流", "start_logcat_stream", "primary"),
-            ("停止实时流", "stop_logcat_stream", "danger"),
+        self._action_groups(body, [
+            ("日志捕获", [
+                ("开始捕获", "start_logcat", "primary"),
+                ("停止捕获", "stop_logcat", "danger"),
+                ("清除缓存", "log_clear", "secondary"),
+                ("实时日志流", "start_logcat_stream", "primary"),
+                ("停止实时流", "stop_logcat_stream", "danger"),
+            ]),
+            ("导出与分析", [
+                ("导出 ANR", "pull_anr_file", "secondary"),
+                ("导出 Monkey 日志", "export_monkey_logs", "secondary"),
+                ("原始命令速查", "show_all_adb_commands", "secondary"),
+            ]),
+            ("智能分析", [
+                ("错误分析", "analyze_log_errors", "primary"),
+                ("一键诊断包", "collect_diagnostic_package", "secondary"),
+            ]),
+            ("屏幕取证", [
+                ("开始录制", "start_recording", "primary"),
+                ("停止录制", "stop_recording", "danger"),
+                ("截取屏幕", "screencap", "secondary"),
+            ]),
         ])
 
-        # ── 导出分析 ──────────────────────────────────────────
-        _wrap3, content3 = self._section(body, "导出与分析")
-
-        self._btn_row(content3, [
-            ("导出 ANR", "pull_anr_file", "secondary"),
-            ("导出 Monkey 日志", "export_monkey_logs", "secondary"),
-            ("原始命令速查", "show_all_adb_commands", "secondary"),
-        ])
-
-        # ── 智能分析（v5.4.8）─────────────────────────────────
-        # ⚠️ 「错误分析」把日志里的错误**聚类 + 按频次排序** ——
-        #    同一个异常刷 500 次仍是 500 行，人工翻找成本极高，
-        #    而且看不出哪个错误最频繁（那才是优先要修的）。
-        _wrap3b, content3b = self._section(
-            body, "智能分析", "错误聚类排序 / 一键打包现场")
-
-        self._btn_row(content3b, [
-            ("错误分析", "analyze_log_errors", "primary"),
-            ("一键诊断包", "collect_diagnostic_package", "secondary"),
-        ])
-
+        # ── 说明文字 ──────────────────────────────────────────
+        # ⚠️ v5.4.17：原来这两条说明挂在「智能分析」分组下面，
+        #    分组合并后说明改成一条脚注（仍能看出讲的是哪个功能）。
+        _note = tk.Frame(body, bg=self.theme.color('bg_app'))
+        _note.pack(fill=tk.X, pady=(0, 12))
+        self.theme.register(_note, 'canvas')
         self._label(
-            content3b,
+            _note,
             text="错误分析：把相同异常折叠并统计频次，直接告诉你哪个错得最多"
                  "（分析终端内容，终端为空时读日志文件）",
             fg_key='fg_dim', bg_key='bg_app', font=(FONT_UI, FS_SM),
-            anchor=tk.W).pack(fill=tk.X, pady=(4, 0))
+            anchor=tk.W).pack(fill=tk.X)
         self._label(
-            content3b,
+            _note,
             text="一键诊断包：logcat + dumpsys + 设备属性打成 zip，"
                  "直接发给同事或贴问题单",
             fg_key='fg_dim', bg_key='bg_app', font=(FONT_UI, FS_SM),
             anchor=tk.W).pack(fill=tk.X, pady=(2, 0))
-
-        # ── 屏幕取证 ──────────────────────────────────────────
-        _wrap4, content4 = self._section(body, "屏幕取证")
-
-        self._btn_row(content4, [
-            ("开始录制", "start_recording", "primary"),
-            ("停止录制", "stop_recording", "danger"),
-            ("截取屏幕", "screencap", "secondary"),
-        ])
 
         return holder
 
@@ -1053,47 +1186,34 @@ class LayoutV4:
         holder, body = self._panel(
             "设备控制", "管理 ADB 连接、设备信息与系统级操作")
 
-        # ── 连接管理 ──────────────────────────────────────────
-        _wrap, content = self._section(body, "连接管理")
-
-        self._btn_row(content, [
-            ("连接 ADB", "connect_adb", "primary"),
-            ("断开所有", "disconnect_adb", "danger"),
-            ("重启 ADB 服务", "restart_adb_server", "secondary"),
-            ("刷新设备列表", "refresh_device_list", "secondary"),
-        ])
-
-        # ── 设备信息 ──────────────────────────────────────────
-        _wrap2, content2 = self._section(body, "设备信息")
-
-        self._btn_row(content2, [
-            ("查看设备", "show_device_info", "secondary"),
-            ("详细信息", "get_device_info_fast", "secondary"),
-            ("获取串号", "get_serial_number", "secondary"),
-            ("Android 版本", "get_android_version", "secondary"),
-        ])
-
-        # ── 系统操作 ──────────────────────────────────────────
-        _wrap3, content3 = self._section(body, "系统操作")
-
-        # ⚠️ v5.4.16：三行合并成一行，两处加竖线
-        #    原来三行各空 637px（3 个按钮只占 370px），
-        #    合并后 7 个按钮 + 2 条竖线 ≈ 590px，一行放得下。
-        #    ⚠️ v5.4.13：新增「应用管理」入口
-        #       预装应用（系统应用）遥控器删不掉，只能用
-        #       `pm uninstall --user 0` 对当前用户卸载。
-        #       窗口里还提供「恢复安装」和「修复可见性」
-        #       （治「装成功但应用列表里没有」）。
-        self._btn_row(content3, [
-            ("重启设备", "reboot", "danger"),
-            ("获取 Root", "root_device", "secondary"),
-            ("重新挂载", "remount", "secondary"),
-            (self.BTN_SEP,),
-            ("打开 CMD", "open_cmd_window", "secondary"),
-            ("常用命令", "show_common_adb_commands", "secondary"),
-            ("工厂菜单", "open_factory_menu", "secondary"),
-            (self.BTN_SEP,),
-            ("应用管理", "open_package_manager", "primary"),
+        # ⚠️ v5.4.17：**标题一行 + 按钮一行**
+        #    原来 3 个分组各占「标题行 + 按钮行」= 6 行，每行右侧空 511~660px。
+        #    现在 15 个按钮并排一行（占 994/1007px）→ 固定 2 行。
+        # ⚠️ v5.4.13：「应用管理」入口 —— 预装应用（系统应用）遥控器删不掉，
+        #    只能用 `pm uninstall --user 0` 对当前用户卸载。
+        #    窗口里还提供「恢复安装」和「修复可见性」（治「装成功但应用列表里没有」）。
+        self._action_groups(body, [
+            ("连接管理", [
+                ("连接 ADB", "connect_adb", "primary"),
+                ("断开所有", "disconnect_adb", "danger"),
+                ("重启 ADB 服务", "restart_adb_server", "secondary"),
+                ("刷新设备列表", "refresh_device_list", "secondary"),
+            ]),
+            ("设备信息", [
+                ("查看设备", "show_device_info", "secondary"),
+                ("详细信息", "get_device_info_fast", "secondary"),
+                ("获取串号", "get_serial_number", "secondary"),
+                ("Android 版本", "get_android_version", "secondary"),
+            ]),
+            ("系统操作", [
+                ("重启设备", "reboot", "danger"),
+                ("获取 Root", "root_device", "secondary"),
+                ("重新挂载", "remount", "secondary"),
+                ("打开 CMD", "open_cmd_window", "secondary"),
+                ("常用命令", "show_common_adb_commands", "secondary"),
+                ("工厂菜单", "open_factory_menu", "secondary"),
+                ("应用管理", "open_package_manager", "primary"),
+            ]),
         ])
 
         # ── 文本输入 ──────────────────────────────────────────
@@ -1622,47 +1742,33 @@ class LayoutV4:
                     fg_key='fg_dim', bg_key='bg_app', font=(FONT_UI, FS_SM),
                     anchor=tk.W).pack(fill=tk.X, pady=(0, 8))
 
-        # ── 投屏控制 ──────────────────────────────────────────
-        _wrap2, content2 = self._section(body, "投屏控制")
-
-        self._btn_row(content2, [
-            ("启动投屏", "start_screen_mirror", "primary"),
-            ("停止投屏", "stop_screen_mirror", "danger"),
-        ])
-
-        # ── 方向键 ────────────────────────────────────────────
-        _wrap3, content3 = self._section(body, "方向与确认")
-
-        self._btn_row(content3, [
-            ("↑ 上", "key_up", "secondary"),
-            ("↓ 下", "key_down", "secondary"),
-            ("← 左", "key_left", "secondary"),
-            ("→ 右", "key_right", "secondary"),
-            ("确认", "key_enter", "primary"),
-        ])
-
-        # ── 系统按键 ──────────────────────────────────────────
-        _wrap4, content4 = self._section(body, "系统按键")
-
-        # ⚠️ v5.4.16：width=0（按文字自适应）。
-        #    原来用 width=6（字符数）是因为默认的 20 字符 = 118px 放不下 6 个按钮。
-        #    现在按钮按文字宽度自适应（实测「音量 +」70px、「静音」56px），
-        #    整行 6 个只占 ~328px，稳稳放下。
-        self._btn_row(content4, [
-            ("返回", "key_back", "secondary"),
-            ("主页", "key_home", "secondary"),
-            ("菜单", "key_menu", "secondary"),
-            ("音量 +", "key_volume_up", "secondary"),
-            ("音量 -", "key_volume_down", "secondary"),
-            ("静音", "key_mute", "secondary"),
-        ])
-
-        # ── 电源与锁屏 ────────────────────────────────────────
-        _wrap5, content5 = self._section(body, "电源与锁屏")
-
-        self._btn_row(content5, [
-            ("电源", "key_power", "danger"),
-            ("锁屏", "key_lock", "secondary"),
+        # ⚠️ v5.4.17：**标题一行 + 按钮一行**
+        #    原来 4 个分组各占「标题行 + 按钮行」= 8 行。
+        #    现在 15 个按钮并排一行（占 912/1007px）→ 固定 2 行。
+        self._action_groups(body, [
+            ("投屏控制", [
+                ("启动投屏", "start_screen_mirror", "primary"),
+                ("停止投屏", "stop_screen_mirror", "danger"),
+            ]),
+            ("方向与确认", [
+                ("↑ 上", "key_up", "secondary"),
+                ("↓ 下", "key_down", "secondary"),
+                ("← 左", "key_left", "secondary"),
+                ("→ 右", "key_right", "secondary"),
+                ("确认", "key_enter", "primary"),
+            ]),
+            ("系统按键", [
+                ("返回", "key_back", "secondary"),
+                ("主页", "key_home", "secondary"),
+                ("菜单", "key_menu", "secondary"),
+                ("音量 +", "key_volume_up", "secondary"),
+                ("音量 -", "key_volume_down", "secondary"),
+                ("静音", "key_mute", "secondary"),
+            ]),
+            ("电源与锁屏", [
+                ("电源", "key_power", "danger"),
+                ("锁屏", "key_lock", "secondary"),
+            ]),
         ])
 
         return holder
@@ -1691,22 +1797,20 @@ class LayoutV4:
             style='Secondary.TButton', width=0,
         ).pack(side=tk.LEFT)
 
-        # ── 执行 ──────────────────────────────────────────────
-        _wrap2, content2 = self._section(body, "执行")
-
-        self._btn_row(content2, [
-            ("推送脚本", "push_script_to_device", "primary"),
-            ("启动脚本", "start_script_on_device", "primary"),
-            ("停止脚本", "stop_script_on_device", "danger"),
-            ("清空 tmp", "clear_tmp_directory", "secondary"),
-        ])
-
-        # ── 设备文件 ──────────────────────────────────────────
-        _wrap3, content3 = self._section(body, "设备文件")
-
-        self._btn_row(content3, [
-            ("打开存储目录", "open_storage_folder", "secondary"),
-            ("导出 Monkey 日志", "export_monkey_logs", "secondary"),
+        # ⚠️ v5.4.17：**标题一行 + 按钮一行**
+        #    原来 2 个分组各占「标题行 + 按钮行」= 4 行。
+        #    现在 6 个按钮并排一行（占 625/1007px）→ 固定 2 行。
+        self._action_groups(body, [
+            ("执行", [
+                ("推送脚本", "push_script_to_device", "primary"),
+                ("启动脚本", "start_script_on_device", "primary"),
+                ("停止脚本", "stop_script_on_device", "danger"),
+                ("清空 tmp", "clear_tmp_directory", "secondary"),
+            ]),
+            ("设备文件", [
+                ("打开存储目录", "open_storage_folder", "secondary"),
+                ("导出 Monkey 日志", "export_monkey_logs", "secondary"),
+            ]),
         ])
 
         return holder
@@ -1806,28 +1910,43 @@ class LayoutV4:
 
         self.app.log_search_count = self._label(
             head, text="", fg_key='fg_dim', bg_key='bg_side',
-            font=(FONT_MONO, FSM_SM), width=10, anchor=tk.CENTER)
+            font=(FONT_MONO, FSM_SM), width=8, anchor=tk.CENTER)
         self.app.log_search_count.pack(side=tk.LEFT, padx=2)
 
         self._search_btn(head, "▼", self._search_log_next, "上一个命中")
         self._search_btn(head, "▲", self._search_log_prev, "下一个命中")
 
-        # ── 显示开关 ────────────────────────────────────────────
-        # ⚠️ v5.4.14：**实时高亮开关**（主位）
-        #    开着 = 输入关键字即时高亮所有命中，
-        #    且 logcat 实时流进来的**新行也会自动高亮**
-        self.app.log_highlight_var = tk.BooleanVar(value=True)
-        cb_hl = ttk.Checkbutton(
-            head, text="实时高亮", variable=self.app.log_highlight_var,
-            command=self._toggle_live_highlight, style='App.TCheckbutton')
-        cb_hl.pack(side=tk.LEFT, padx=(14, 0))
-        self._attach_tip(cb_hl,
-                         "输入关键字即时高亮所有命中\n"
-                         "logcat 实时流进来的新行也会自动高亮")
+        # ── 过滤选项 ──────────────────────────────────────────
+        # ⚠️ v5.4.17：**去掉「实时高亮」开关**（用户要求）
+        #    高亮本来就是默认行为，不该有开关。
+        #    换成日志过滤常用的三个选项：
+        #      正则 / 区分大小写 / 整词
+        self.app.log_regex_var = tk.BooleanVar(value=False)
+        cb_rx = ttk.Checkbutton(
+            head, text="正则", variable=self.app.log_regex_var,
+            command=self._toggle_filter_option, style='App.TCheckbutton')
+        cb_rx.pack(side=tk.LEFT, padx=(14, 0))
+        self._attach_tip(cb_rx,
+                         "把输入框内容当**正则表达式**处理\n"
+                         "（写错时自动退回字面匹配）")
 
-        # ⚠️ v5.4.14：「只看错误」放次要位置
-        #    用户反馈「错误感觉用的很少」→ 主视觉位让给关键字实时高亮。
-        #    **功能保留**（不删），只是不再独占一行。
+        self.app.log_case_var = tk.BooleanVar(value=False)
+        cb_cs = ttk.Checkbutton(
+            head, text="大小写", variable=self.app.log_case_var,
+            command=self._toggle_filter_option, style='App.TCheckbutton')
+        cb_cs.pack(side=tk.LEFT, padx=(10, 0))
+        self._attach_tip(cb_cs, "关键字匹配时区分大小写（默认不区分）")
+
+        self.app.log_whole_var = tk.BooleanVar(value=False)
+        cb_ww = ttk.Checkbutton(
+            head, text="整词", variable=self.app.log_whole_var,
+            command=self._toggle_filter_option, style='App.TCheckbutton')
+        cb_ww.pack(side=tk.LEFT, padx=(10, 0))
+        self._attach_tip(cb_ww,
+                         "按整词匹配：搜 error 不再命中 errors / myerror\n"
+                         "（中文按非字母数字/下划线算边界）")
+
+        # ⚠️ v5.4.14：「只看错误」保留（次要位置）
         self.app.log_error_only_var = tk.BooleanVar(value=False)
         cb = ttk.Checkbutton(
             head, text="只看错误", variable=self.app.log_error_only_var,
@@ -1864,14 +1983,17 @@ class LayoutV4:
         text_wrap.grid_columnconfigure(0, weight=1)
         text_wrap.grid_rowconfigure(0, weight=1)
 
-        # ⚠️ v5.4.15：**wrap=tk.NONE**（不自动换行）
-        #    这是本次改造的核心 —— 长日志行不再折成好几行，
-        #    而是保持一行、靠横向滚动条查看。
-        #    ⚠️ 实测：wrap=none 时 Text 的 reqwidth 由 -width 决定，
-        #    **不会**被超长行撑爆（插 4000 字符 reqwidth 恒为 312），
-        #    所以不会把整个布局挤变形。
+        # ⚠️ v5.4.17：**wrap=tk.CHAR**（按字符换行）
+        #    用户要求「日志要根据终端输出宽度换行，
+        #    而不是让我还要去底部滑动左右滑块去查看」。
+        #    ⚠️ 为什么是 CHAR 而不是 WORD：
+        #       WORD 按词换行 → 长 URL / 堆栈路径仍会在任意位置断，
+        #       而且断点不可预测；CHAR 保证**每行固定字符数**，
+        #       看堆栈时能对齐成列（和 grep -o / less -S 的观感一致）。
+        #    ⚠️ wrap=CHAR 的副作用：Text 不再有横向溢出
+        #       → 横向滚动条没有意义 → 直接去掉（省掉一行高度）。
         self.app.status_text = tk.Text(
-            text_wrap, wrap=tk.NONE, font=(FONT_MONO, FSM_LG),
+            text_wrap, wrap=tk.CHAR, font=(FONT_MONO, FSM_LG),
             bg=self.theme.color('terminal_bg'),
             fg=self.theme.color('terminal_fg'),
             relief=tk.FLAT, borderwidth=0,
@@ -1885,16 +2007,9 @@ class LayoutV4:
                                   style='App.Vertical.TScrollbar')
         scrollbar.grid(row=0, column=1, sticky=tk.NS)
         self.app.status_text.configure(yscrollcommand=scrollbar.set)
-
-        # ⚠️ v5.4.15：横向滚动条（wrap=none 的必要配套）
-        #    没有它，超出屏幕宽度的长行就永远看不到后半段。
-        #    跨第 0、1 列 → 宽度跟文本区一样宽（不会缩成一个小角）。
-        hscroll = ttk.Scrollbar(text_wrap, orient=tk.HORIZONTAL,
-                                 command=self.app.status_text.xview,
-                                 style='App.Horizontal.TScrollbar')
-        hscroll.grid(row=1, column=0, columnspan=2, sticky=tk.EW)
-        self.app.status_text.configure(xscrollcommand=hscroll.set)
-        self._hscroll = hscroll
+        # ⚠️ v5.4.17：**不再有横向滚动条**（wrap=CHAR 下无横向溢出）
+        #    保留 _hscroll 属性为 None，兼容旧断言/调用点。
+        self._hscroll = None
 
         self.theme.register(self.app.status_text, 'terminal')
 
@@ -1982,6 +2097,11 @@ class LayoutV4:
         try:
             orig_see = text.see
             orig_insert = text.insert
+            # ⚠️ v5.4.17：把**原始 see** 存下来 ——
+            #    「跳到命中行」必须绕过粘底守卫
+            #    （守卫的逻辑是「用户不在底部 → 跳过 see」，
+            #      而跳到命中恰恰发生在用户翻历史的时候 → 直接 see 会被拦掉）。
+            self._orig_terminal_see = orig_see
             # 「insert 之前是否贴着底部」的采样结果
             self._at_bottom_before = [True]
 
@@ -2004,6 +2124,35 @@ class LayoutV4:
             text.see = _see
         except Exception:
             logging.exception("[终端] 安装滚动守卫失败")
+
+    def _terminal_see_force(self, index):
+        """强制滚动到指定位置（**绕过粘底守卫**）
+
+        ⚠️ 「跳到命中行」必须无视「用户不在底部就不跟随」的规则 ——
+           否则用户翻历史时点 ▼ 什么都不会发生（实测）。
+        """
+        see = getattr(self, '_orig_terminal_see', None)
+        try:
+            if see is not None:
+                see(index)
+            else:
+                self.app.status_text.see(index)
+        except Exception:
+            pass
+
+    def _toggle_filter_option(self):
+        """切换过滤选项（正则 / 区分大小写 / 整词）→ 立即重扫"""
+        hl = getattr(self, '_log_hl', None)
+        if hl is None:
+            return
+        try:
+            hl.set_options(
+                use_regex=bool(self.app.log_regex_var.get()),
+                case_sensitive=bool(self.app.log_case_var.get()),
+                whole_word=bool(self.app.log_whole_var.get()),
+            )
+        except Exception:
+            logging.exception("[终端] 切换过滤选项失败")
 
     def _on_resize_start(self, event):
         """开始拖拽终端高度"""
@@ -2144,6 +2293,9 @@ class LayoutV4:
         self._log_hl = LogHighlighter(self.app.status_text, self.theme)
         self._log_hl.install()
         self._log_hl.on_hits_changed = self._on_log_hits_changed
+        # ⚠️ v5.4.17：跳到命中行时**绕过粘底守卫**，
+        #    否则用户翻历史时点 ▼▲ 完全没反应。
+        self._log_hl.scroll_to = self._terminal_see_force
         # 关键字输入 → 实时高亮（150ms 防抖，避免每个字符都全量重扫）
         self._log_hl_debounce_id = None
         self.app.log_search_var.trace_add(
@@ -2177,29 +2329,12 @@ class LayoutV4:
             self.app.log_search_count.configure(text="")
             return
         if count:
+            # ⚠️ v5.4.17：按**行**计数（过滤的本质是筛行，不是筛词）
             self.app.log_search_count.configure(
-                text=f"{count} 处命中", fg=self.theme.color('accent'))
+                text=f"{count} 行命中", fg=self.theme.color('accent'))
         else:
             self.app.log_search_count.configure(
                 text="无匹配", fg=self.theme.color('error'))
-
-    def _toggle_live_highlight(self):
-        """实时高亮开关（v5.4.14）
-
-        ⚠️ 关闭 = 不做实时高亮（只保留回车手动查找的行为）
-        """
-        on = self.app.log_highlight_var.get()
-        hl = getattr(self, '_log_hl', None)
-        if hl is None:
-            return
-        hl.enabled = on
-        if on:
-            # 开启 → 立刻应用当前关键字
-            self._apply_log_keyword()
-        else:
-            hl.set_keyword('')
-            if hasattr(self.app, 'log_search_count'):
-                self.app.log_search_count.configure(text="")
 
     def _search_log(self):
         """立即应用关键字（回车触发）"""
