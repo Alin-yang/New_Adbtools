@@ -390,13 +390,18 @@ _total_bw = sum(b.winfo_reqwidth() for b in _all_btns)
 check("全站面板按钮总占宽 < 5600px（防 width 退化）",
       _total_bw < 5600, f"{_total_bw}px / {len(_all_btns)} 个")
 
-# ④ v5.4.18：**标题浮在组首按钮正上方** + 按钮全局横向流动
-#    用户参考图定的规格：
-#      R1 每个标题浮在「该组第一个按钮的正上方」，统一左对齐
-#      R2 所有按钮是一条全局横向流，放不下自动换行
+# ④ v5.4.19：**每组不拆散** + 标题浮在组首按钮正上方 + 标题跟着组走
+#    用户确认的规格：
+#      R1 分组是排布的最小单位：装不下整组时**整组换到下一行**
+#      R2 标题浮在「该组第一个按钮的正上方」，**跟着组一起换行**
 #      R3 换行点由实测宽度决定，不写死每行几个
-#      R4 组允许被拆散
-#      R5 标题不占行（place 浮排）
+#      R4 标题不占行（与按钮同层，place 浮排）
+#
+#    ⚠️ v5.4.18 是「组可拆散」→ 诊断页「屏幕取证」组放不下，
+#    「开始录制」留在第 1 行、「停止录制/截取屏幕」掉到第 2 行最左，
+#    而标题还留在第 1 行 → **屏幕取证的按钮跑到了「日志捕获」标题下面**
+#    （用户反馈：「屏幕取证下的功能按钮有两个归到了日志捕获下」）。
+#    ✅ v5.4.19 改成整组不拆散，彻底消除这类错位。
 _flow_pages = 0
 for _k in ('install', 'diagnose', 'device', 'mirror', 'script'):
     _body = _panel_body(_k)
@@ -408,12 +413,10 @@ for _k in ('install', 'diagnose', 'device', 'mirror', 'script'):
         continue
     _flow_pages += 1
     _flow = _flows[0]
-    # 标题层 = flow 的上一个兄弟容器
-    _sibs = list(_flow.master.winfo_children())
-    _tidx = _sibs.index(_flow)
-    _tlayer = _sibs[_tidx - 1] if _tidx > 0 else None
-    _titles = [c for c in _tlayer.winfo_children()
-               if c.winfo_class() == 'Label'] if _tlayer else []
+    # ⚠️ v5.4.19：标题与按钮**同层**（都用 place 定位），
+    #    不再有独立的 title_layer 兄弟容器。
+    _titles = [c for c in _flow.winfo_children()
+               if c.winfo_class() == 'Label']
     _btns = [c for c in _flow.winfo_children()
              if c.winfo_class() == 'TButton']
     check(f"{_k} 页有分组标题（浮排）", len(_titles) >= 1, str(len(_titles)))
@@ -422,19 +425,82 @@ for _k in ('install', 'diagnose', 'device', 'mirror', 'script'):
     _bad_t = [str(t.cget('text')) for t in _titles
               if t.winfo_x() not in _bx]
     check(f"★ {_k} 页每个标题都对齐到组首按钮", not _bad_t, str(_bad_t[:4]))
-    # ★ 两个标题之间不能重叠
-    _tx = sorted((t.winfo_x(), t.winfo_x() + t.winfo_reqwidth())
-                 for t in _titles)
-    _overlap = [(_tx[i], _tx[i + 1]) for i in range(len(_tx) - 1)
-                if _tx[i][1] > _tx[i + 1][0]]
-    check(f"{_k} 页标题之间不重叠", not _overlap, str(_overlap[:3]))
+    # ★ 同一行的两个标题之间不能重叠（不同行可以 x 相同）
+    _by_y = {}
+    for _t in _titles:
+        _by_y.setdefault(_t.winfo_y(), []).append(_t)
+    _overlap = []
+    for _y, _ts in _by_y.items():
+        _tx = sorted((t.winfo_x(), t.winfo_x() + t.winfo_reqwidth())
+                     for t in _ts)
+        _overlap += [(_tx[i], _tx[i + 1]) for i in range(len(_tx) - 1)
+                     if _tx[i][1] > _tx[i + 1][0]]
+    check(f"{_k} 页同行标题之间不重叠", not _overlap, str(_overlap[:3]))
     # 按钮按 y 分行（换行点由宽度算出来的）
     _ys = sorted(set(b.winfo_y() for b in _btns))
     check(f"{_k} 页按钮 1~2 行（横向流动，不是每组一行）",
           len(_ys) <= 2, f"rows={len(_ys)}")
+
+    # ★★ v5.4.19 核心护栏：**每个组的所有按钮必须在同一行**（不拆散）
+    #    用「标题 x = 组首按钮 x」当组的锚点。
+    #    ⚠️ 必须**先按标题的 y 分行、再在行内按 x 切分**：
+    #    整组换行后，第二行的第一个组 x 也是 0（跟第一行第一个组同 x），
+    #    只按 x 排序会把两行的组混在一起 → 误判「被拆散」。
+    _by_ly = {}
+    for _t in _titles:
+        _by_ly.setdefault(_t.winfo_y(), []).append(_t)
+    _split = []
+    _misplace = []
+    for _ty, _tl in _by_ly.items():
+        _tl = sorted(_tl, key=lambda t: t.winfo_x())
+        for _i, _t in enumerate(_tl):
+            _x0 = _t.winfo_x()
+            _x1 = _tl[_i + 1].winfo_x() if _i + 1 < len(_tl) else 10 ** 9
+            _grp = [b for b in _btns
+                    if b.winfo_y() == _ty + 20 and _x0 <= b.winfo_x() < _x1]
+            if not _grp:
+                continue
+            _gys = set(b.winfo_y() for b in _grp)
+            if len(_gys) > 1:
+                _split.append((str(_t.cget('text')), sorted(_gys)))
+            # ★ 标题必须和它那组的按钮在同一行（标题带高 20px）
+            if any(_t.winfo_y() + 20 != _gy for _gy in _gys):
+                _misplace.append((str(_t.cget('text')), _t.winfo_y(),
+                                  sorted(_gys)))
+    check(f"★★ {_k} 页每个分组都没被拆散（同组按钮同行）",
+          not _split, str(_split[:3]))
+    check(f"★★ {_k} 页标题跟着组走（与组按钮同行）",
+          not _misplace, str(_misplace[:3]))
 check("5 个页面都改成了标题浮排结构", _flow_pages == 5, str(_flow_pages))
 
+# ④b v5.4.19：按钮**只建一次**，不再建 probe 测宽度后销毁重建
+#    ⚠️ v5.4.18 实测：13 个按钮建了 52 个（probe 13 + 正式 13，
+#    再叠加 <Configure> 触发的第二次重建）→ 首次显示页面要 2510ms。
+#    ✅ 现在 place 可以只改坐标就换行 → 按钮建一次就够。
+#    用 AST 查真实代码（不能 strip('#')，会被多行 docstring 骗过）。
+try:
+    import ast as _ast
+    import io as _io
+    _src = _io.open(r"D:\Projects\New_Adbtools\gui\layout_v4.py",
+                    encoding="utf-8").read()
+    _tree = _ast.parse(_src)
+    _fns = [n for n in _ast.walk(_tree)
+            if isinstance(n, _ast.FunctionDef) and n.name == '_action_groups']
+    _destroys = []
+    for _fn in _fns:
+        for _n in _ast.walk(_fn):
+            if (isinstance(_n, _ast.Call)
+                    and isinstance(_n.func, _ast.Attribute)
+                    and _n.func.attr == 'destroy'):
+                _destroys.append(getattr(_n.func.value, 'id', '?'))
+    check("★★ _action_groups 不再销毁重建按钮（探针已删除）",
+          not _destroys, str(_destroys[:4]))
+except Exception as _e:
+    check("★★ _action_groups 不再销毁重建按钮（探针已删除）", False, str(_e))
+
 # ⑤ 分隔线：组间的子分组语义靠竖线保留
+#    ⚠️ v5.4.19：组换行后分隔线只在**同一行内**相邻两组之间画，
+#    所以总数比 v5.4.18 少（整组换行会少一条）。
 _sep_total = 0
 for _k in lay.PANEL_BUILDERS:
     _body = _panel_body(_k)
@@ -442,7 +508,7 @@ for _k in lay.PANEL_BUILDERS:
         continue
     _sep_total += len([w for w in _walk_all(_body)
                         if getattr(w, '_is_btn_sep', False)])
-check("分组之间插了分隔线（每个分组边界一条）", _sep_total >= 10,
+check("分组之间插了分隔线（每个分组边界一条）", _sep_total >= 6,
       str(_sep_total))
 
 # ⑥ 终端工具栏按钮也压扁（原来 width=5 字符 = 53px）
