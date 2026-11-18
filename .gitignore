@@ -62,6 +62,7 @@ tests/_shots_v4/
 tests/_shots_v5/
 tests/_shots_v6/
 tests/_shots_v7/
+tests/_shots_v8/
 tests/_shots_v*/
 .coverage
 htmlcov/

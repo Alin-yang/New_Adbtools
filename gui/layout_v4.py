@@ -890,29 +890,36 @@ class LayoutV4:
     # 功能按钮组：「标题一行 + 按钮一行（横向流动）」
     # ------------------------------------------------------------------
     def _action_groups(self, parent, groups, gap=6, pady=(0, 14)):
-        """把多个功能分组排成**两行**：标题一行、按钮一行
+        """功能分组：**标题浮在组首按钮正上方** + 按钮全局横向流动
 
         groups = [(分组标题, [(按钮文本, 方法名, 类型), ...]), ...]
 
-        ⚠️ **为什么不是「每组两行」**（用户反馈的核心）：
-           原来每个分组独占「标题行 + 按钮行」→ 一个页面 3~4 组就是
-           6~8 行，纵向空间全被分组标题吃掉，右侧还空 250~530px。
-           现在**所有标题并排成一行、所有按钮并排成一行** →
-           固定 2 行，横向铺满、纵向省出来给终端。
+        ⚠️ **v5.4.18 的规格（用户参考图定的）**：
 
-           实测（工作区可用 1007px，按钮已压到 width=0）：
-             安装应用  4 行 → 2 行（11 个按钮一行排完，占 905px）
-             问题诊断  6 行 → 2 行（12 个按钮，占 995px）
-             设备控制  6 行 → 2 行（16 个按钮，占 994px）
-             投屏控制  6 行 → 2 行（15 个按钮，占 912px）
-             脚本执行  4 行 → 2 行（7 个按钮，占 625px）
+        | 规则 | 内容 |
+        |---|---|
+        | R1 | 每个分组有标题，标题**浮在「该组第一个按钮的正上方」**，统一左对齐 |
+        | R2 | 所有按钮是**一条全局横向流**：从左到右排，放不下自动换行 |
+        | R3 | 换行点由**实测宽度**决定（累加按钮 reqwidth + 间距），不写死每行几个 |
+        | R4 | 组**允许被拆散**（同一组按钮可以分到两行） |
+        | R5 | 标题**不占行**（place 浮在按钮行上方）→ 不额外多出一行高度 |
+
+        ⚠️ **为什么标题和按钮要分成两个容器**：
+           标题要用 place 定位到「组首按钮的 x」，
+           和按钮同容器时两套定位会打架。
+           分成 title_layer（标题）+ flow（按钮）两个兄弟容器：
+           标题层固定高度（自适应 1~2 行），按钮层用 place 精确排布。
+
+        ⚠️ **place 的副作用：容器不会因子控件而变大**
+           → flow / title_layer 必须 `pack_propagate(False)` + 显式 height。
+           （Tk 的 pack/grid 只按自己管的子控件算请求尺寸，
+             place 管的子控件**完全不计入**。）
 
         ⚠️ **按钮宽度必须先量后放**：
            Tk 的控件**不能换父容器**（pack/grid 都跟创建时的父容器绑死），
            所以「先按宽度分行、再建到对应行」做不到。
            ✅ 解法：先在一个临时 Frame 里把按钮建一遍量宽度，
-              销毁后按量到的宽度分行重建。74 个按钮多建一次，
-              耗时可忽略（实测 < 5ms/页）。
+              销毁后按量到的宽度重建。74 个按钮多建一次 < 5ms/页。
 
         ⚠️ **宽度变化要重排**：
            窗口可以被用户拉宽/拉窄 → 行数会变
@@ -922,51 +929,59 @@ class LayoutV4:
         wrap.pack(fill=tk.X, pady=pady)
         self.theme.register(wrap, 'canvas')
 
-        # ── 第 1 行：各组标题并排（组间 1px 竖线）────────────
-        head = tk.Frame(wrap, bg=self.theme.color('bg_app'))
-        head.pack(fill=tk.X, pady=(0, 5))
-        self.theme.register(head, 'canvas')
-        for _i, (_title, _specs) in enumerate(groups):
-            if _i:
-                sep = tk.Frame(head, bg=self.theme.color('line'), width=1)
-                sep.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 10), pady=(4, 4))
-                self.theme.register(sep, 'sep')
-            self._label(head, text=_title, fg_key='fg_dim',
-                        bg_key='bg_app', font=(FONT_UI, FS_SM),
-                        ).pack(side=tk.LEFT, padx=(0, 10))
+        # ── 标题层（标题用 place 浮在按钮行上方）───────────────
+        title_layer = tk.Frame(wrap, bg=self.theme.color('bg_app'))
+        title_layer.pack(fill=tk.X)
+        title_layer.pack_propagate(False)
+        self.theme.register(title_layer, 'canvas')
 
-        # ── 第 2 行：按钮（横向流动，占满整宽）───────────────
-        holder = tk.Frame(wrap, bg=self.theme.color('bg_app'))
-        holder.pack(fill=tk.X)
-        self.theme.register(holder, 'canvas')
-        # 标记：供测试断言「这一页用的是标题行 + 按钮流结构」
-        holder._is_action_flow = True
+        # ── 按钮流层（place 精确排布）─────────────────────────
+        flow = tk.Frame(wrap, bg=self.theme.color('bg_app'))
+        flow.pack(fill=tk.X)
+        flow.pack_propagate(False)
+        self.theme.register(flow, 'canvas')
+        # 标记：供测试断言「这一页用的是标题浮排 + 按钮流结构」
+        flow._is_action_flow = True
+
+        # 标题 Label 先建好（等排布算完再 place 定位）
+        title_labels = []
+        for _title, _specs in groups:
+            title_labels.append(self._label(
+                title_layer, text=_title, fg_key='fg_dim',
+                bg_key='bg_app', font=(FONT_UI, FS_SM), anchor=tk.W))
 
         _state = {'width': 0, 'timer': None}
 
         def _rebuild():
-            for _ch in holder.winfo_children():
-                _ch.destroy()
-            avail = holder.winfo_width()
+            avail = flow.winfo_width()
             if avail <= 1:
                 avail = self._content_width()
+
             # ① 先建一遍量宽度
-            probe = tk.Frame(holder, bg=self.theme.color('bg_app'))
+            probe = tk.Frame(flow, bg=self.theme.color('bg_app'))
             probe.pack_forget()
+            # item = [文本, 方法, 类型, 宽度, 组号, 是否分隔线, x]
             items = []
             for _gi, (_title, _specs) in enumerate(groups):
                 for _text, _method, _kind in _specs:
                     _b = self._btn(probe, _text, _method, _kind)
                     if _b is None:
                         continue
-                    items.append((_text, _method, _kind, _b.winfo_reqwidth()))
+                    items.append([_text, _method, _kind,
+                                  _b.winfo_reqwidth(), _gi, False, 0])
+                if _gi < len(groups) - 1:
+                    # 组间分隔线（1px 竖线），宽度按 1 + 间距算
+                    items.append([None, None, None, 1, _gi, True, 0])
             probe.destroy()
-            # ② 按宽度分行
+
+            # ② 按**实测宽度**分行（换行点 = 累加宽度超可用宽度）
             rows = []
             cur = []
             x = 0
             for _it in items:
                 _w = _it[3]
+                if _it[5] and not cur:
+                    continue          # 分隔线不作为一行的开始
                 _need = _w if not cur else gap + _w
                 if cur and x + _need > avail:
                     rows.append(cur)
@@ -977,27 +992,69 @@ class LayoutV4:
                 x += _need
             if cur:
                 rows.append(cur)
-            # ③ 建行 + 放按钮（组间插竖线）
-            for _ri, _r in enumerate(rows):
-                row = tk.Frame(holder, bg=self.theme.color('bg_app'))
-                row.pack(fill=tk.X, pady=(0, 4))
-                self.theme.register(row, 'canvas')
-                _prev_group = None
-                for _text, _method, _kind, _w in _r:
-                    _g = self._group_of(groups, _text, _method)
-                    if _prev_group is not None and _g != _prev_group:
-                        sep = tk.Frame(row, bg=self.theme.color('line'), width=1)
-                        sep.pack(side=tk.LEFT, fill=tk.Y,
-                                 padx=(0, gap + 4), pady=(6, 6))
-                        self.theme.register(sep, 'sep')
-                        sep._is_btn_sep = True
-                    _b = self._btn(row, _text, _method, _kind)
-                    if _b is not None:
-                        _b.pack(side=tk.LEFT, padx=(0, gap))
-                    _prev_group = _g
+
+            # ③ 建按钮 + place 精确排布
+            for _ch in flow.winfo_children():
+                _ch.destroy()
+            y = 0
+            row_h = 0
+            group_first_x = {}
+            for _r in rows:
+                x = 0
+                row_h = 0
+                for _it in _r:
+                    _text, _method, _kind, _w, _gi, _is_sep = _it[:6]
+                    if _is_sep:
+                        _sep = tk.Frame(flow, bg=self.theme.color('line'),
+                                        width=1)
+                        _sep.place(x=x + gap // 2, y=y + 7, width=1,
+                                   height=24)
+                        self.theme.register(_sep, 'sep')
+                        _sep._is_btn_sep = True
+                        x += _w + gap
+                        continue
+                    _b = self._btn(flow, _text, _method, _kind)
+                    if _b is None:
+                        continue
+                    _b.place(x=x, y=y)
+                    _it[6] = x
+                    if _gi not in group_first_x:
+                        group_first_x[_gi] = x
+                    row_h = max(row_h, _b.winfo_reqheight())
+                    x += _w + gap
+                y += row_h + 4
+            flow.configure(height=max(1, y - 4))
+
+            # ④ 标题定位到「组首按钮的正上方」
+            _gis = sorted(group_first_x.keys())
+            _max_lines = 1
+            for _i, _gi in enumerate(_gis):
+                _lbl = title_labels[_gi]
+                _x = group_first_x[_gi]
+                _nxt = (group_first_x[_gis[_i + 1]]
+                        if _i + 1 < len(_gis) else avail)
+                # 标题可用宽度 = 到下一组标题的间距（防两个标题重叠）
+                _maxw = max(40, _nxt - _x - 6)
+                try:
+                    _nat = _lbl.winfo_reqwidth()
+                    if _nat > _maxw:
+                        _lbl.configure(wraplength=_maxw)
+                    else:
+                        _lbl.configure(wraplength=0)
+                except Exception:
+                    pass
+                _lbl.place(x=_x, y=0)
+            title_layer.update_idletasks()
+            for _lbl in title_labels:
+                try:
+                    _lines = max(1, _lbl.winfo_reqheight() // 20)
+                    _max_lines = max(_max_lines, _lines)
+                except Exception:
+                    pass
+            title_layer.configure(height=_max_lines * 22 + 4)
 
         def _on_configure(_e):
-            w = holder.winfo_width()
+            w = flow.winfo_width()
             if abs(w - _state['width']) < 30:
                 return
             _state['width'] = w
@@ -1008,9 +1065,9 @@ class LayoutV4:
                     pass
             _state['timer'] = self.root_frame.after(60, _rebuild)
 
-        holder.bind('<Configure>', _on_configure)
+        flow.bind('<Configure>', _on_configure)
         _rebuild()
-        return wrap, holder
+        return wrap, flow
 
     @staticmethod
     def _group_of(groups, text, method):

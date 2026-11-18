@@ -390,24 +390,49 @@ _total_bw = sum(b.winfo_reqwidth() for b in _all_btns)
 check("全站面板按钮总占宽 < 5600px（防 width 退化）",
       _total_bw < 5600, f"{_total_bw}px / {len(_all_btns)} 个")
 
-# ④ v5.4.17：**「标题一行 + 按钮一行」两行结构**
-#    用户反馈：「安装动作占了一行，功能又占了一行，
-#    应用信息又占了一行，功能又占了一行」→
-#    现在所有分组标题并排成一行、所有按钮并排成一行。
+# ④ v5.4.18：**标题浮在组首按钮正上方** + 按钮全局横向流动
+#    用户参考图定的规格：
+#      R1 每个标题浮在「该组第一个按钮的正上方」，统一左对齐
+#      R2 所有按钮是一条全局横向流，放不下自动换行
+#      R3 换行点由实测宽度决定，不写死每行几个
+#      R4 组允许被拆散
+#      R5 标题不占行（place 浮排）
 _flow_pages = 0
 for _k in ('install', 'diagnose', 'device', 'mirror', 'script'):
     _body = _panel_body(_k)
     _flows = [w for w in _walk_all(_body)
               if getattr(w, '_is_action_flow', False)]
-    check(f"{_k} 页用了「标题行+按钮流」结构", len(_flows) == 1,
+    check(f"{_k} 页用了「标题浮排 + 按钮流」结构", len(_flows) == 1,
           f"flows={len(_flows)}")
-    if len(_flows) == 1:
-        _flow_pages += 1
-        _rows = [c for c in _flows[0].winfo_children()
-                 if c.winfo_class() == 'Frame']
-        check(f"{_k} 页按钮流只有 1~2 行（不是每组一行）",
-              len(_rows) <= 2, f"rows={len(_rows)}")
-check("5 个页面都改成了两行结构", _flow_pages == 5, str(_flow_pages))
+    if len(_flows) != 1:
+        continue
+    _flow_pages += 1
+    _flow = _flows[0]
+    # 标题层 = flow 的上一个兄弟容器
+    _sibs = list(_flow.master.winfo_children())
+    _tidx = _sibs.index(_flow)
+    _tlayer = _sibs[_tidx - 1] if _tidx > 0 else None
+    _titles = [c for c in _tlayer.winfo_children()
+               if c.winfo_class() == 'Label'] if _tlayer else []
+    _btns = [c for c in _flow.winfo_children()
+             if c.winfo_class() == 'TButton']
+    check(f"{_k} 页有分组标题（浮排）", len(_titles) >= 1, str(len(_titles)))
+    # ★ 每个标题的 x 必须等于某个按钮的 x（= 组首按钮的左边缘）
+    _bx = set(b.winfo_x() for b in _btns)
+    _bad_t = [str(t.cget('text')) for t in _titles
+              if t.winfo_x() not in _bx]
+    check(f"★ {_k} 页每个标题都对齐到组首按钮", not _bad_t, str(_bad_t[:4]))
+    # ★ 两个标题之间不能重叠
+    _tx = sorted((t.winfo_x(), t.winfo_x() + t.winfo_reqwidth())
+                 for t in _titles)
+    _overlap = [(_tx[i], _tx[i + 1]) for i in range(len(_tx) - 1)
+                if _tx[i][1] > _tx[i + 1][0]]
+    check(f"{_k} 页标题之间不重叠", not _overlap, str(_overlap[:3]))
+    # 按钮按 y 分行（换行点由宽度算出来的）
+    _ys = sorted(set(b.winfo_y() for b in _btns))
+    check(f"{_k} 页按钮 1~2 行（横向流动，不是每组一行）",
+          len(_ys) <= 2, f"rows={len(_ys)}")
+check("5 个页面都改成了标题浮排结构", _flow_pages == 5, str(_flow_pages))
 
 # ⑤ 分隔线：组间的子分组语义靠竖线保留
 _sep_total = 0
