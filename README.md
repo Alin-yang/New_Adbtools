@@ -685,7 +685,56 @@ adb shell am broadcast -a ADB_INPUT_TEXT --es msg "你好"
 
 ## 十、版本历史
 
-### v5.4.19（当前版本）—— 整组不拆散 + 页面切换提速
+### v5.4.20（当前版本）—— 输入框插入光标颜色修复
+
+用户反馈：「ip地址输入框光标不够清晰，黑色的看都看不清，
+白色背景下倒是挺清晰」。
+
+#### 根因（抓屏实测）
+
+深色主题下 `ip_combobox`（ttk.Combobox）的插入光标是**纯黑 `(0,0,0)`**，
+落在 `bg_elev = #1D222D` 的深色底上 → **对比度仅 1.13:1**，几乎不可见；
+浅色主题下同是纯黑，但白底清晰 —— 与用户描述完全吻合。
+
+#### 为什么一直没配
+
+`ttk::Entry` / `ttk::Combobox` **没有 widget 级的 `insertcolor` option**
+（实测 `c.configure(insertcolor=...)` 报 `unknown option`，`c.keys()` 里也没有），
+**只能走 style 层**。而项目里原来只在 `App.TEntry` / `Drop.TEntry` 上配了
+`insertcolor`，**`App.TCombobox` 和基础样式 `TEntry` / `TCombobox` 全漏了**。
+
+#### 改法
+
+```python
+style.configure('TEntry',    insertcolor=t['fg'])
+style.configure('TCombobox', insertcolor=t['fg'])
+```
+
+配在**基础样式**上 → 所有派生样式（`App.TEntry` / `Drop.TEntry` /
+`App.TCombobox`）以及**不指定 style 的默认 Combobox**
+（性能页采样间隔、投屏分辨率、基线下拉等 4 处）自动继承，不用逐个补。
+
+#### 实测效果（抓屏 + 逐像素 diff 抓 caret）
+
+| 主题 | 改前光标 | 改后光标 | 底色 | 对比度 |
+|---|---|---|---|---|
+| 深色 | `(0,0,0)` 纯黑 | `(242,245,250)` 近白 | `#1D222D` | 1.13:1 → **16.5:1** |
+| 浅色 | `(13,17,23)` 近黑 | `(13,17,23)` 近黑 | `#F1F3F6` | 17.7:1 ✅ |
+
+15 个 ttk 输入框（`App.TCombobox` × 8 + `App.TEntry` × 7）
+在深/浅两个主题下光标色**全部 = 前景色**。
+
+#### ⚠️ 踩坑记录
+
+- **抓不到 caret**：Windows 的插入光标是系统 overlay，
+  `GetWindowDC` + `BitBlt` **抓不到**（窗口 DC 的位图里没有它）；
+  必须抓**屏幕 DC**（`GetDC(0)`）才能拿到 → 之前几次像素测量全是「无差异」。
+- `insertcolor` **只在 clam / alt 主题下有效**（Tk 8.6 文档），
+  项目用的正是 clam。
+- ttk 的 `TextField` / `Combobox.field` element 的 option 列表里
+  **没有 `insertcolor`** —— 但 style 层照样生效（element 列表只列显式声明的）。
+
+### v5.4.19 —— 整组不拆散 + 页面切换提速
 
 用户反馈两个问题：
 1. 「屏幕取证下的功能按钮有两个归到了**日志捕获**下」→ 按钮排版错位
@@ -1940,4 +1989,4 @@ GitHub：https://github.com/Alin-yang/New_Adbtools
 ---
 
 **最后更新**: 2026-11-05
-**文档版本**: v5.4.19
+**文档版本**: v5.4.20

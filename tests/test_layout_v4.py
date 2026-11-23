@@ -744,6 +744,76 @@ for lbl in labels:
 check("浅色主题下没有同色前景/背景（不可读）", not bad,
       f"{len(bad)} 处: {bad[:3]}")
 
+# ── v5.4.20：输入框**插入光标**颜色 ─────────────────────────
+# 用户反馈：「ip地址输入框光标不够清晰，黑色的看都看不清，
+#            白色背景下倒是挺清晰」
+# 根因：ttk::Entry/Combobox 的光标色由 **style 的 insertcolor** 决定，
+#        不配就走系统默认 SystemWindowText（纯黑）→ 深色底上对比度 1.13:1。
+# ⚠️ ttk **没有 widget 级 insertcolor option**（实测 configure 报 unknown
+#    option）→ 只能走 style 层，所以必须配在基础样式 TEntry/TCombobox 上，
+#    否则「不指定 style 的默认 Combobox」（性能页采样间隔、投屏分辨率、
+#    基线下拉等 4 处）会漏掉。
+
+def _input_widgets():
+    """收集窗口里所有 ttk 输入框"""
+    out = []
+    stack = [root]
+    while stack:
+        w = stack.pop()
+        for c in w.winfo_children():
+            stack.append(c)
+            if c.winfo_class() in ('TEntry', 'TCombobox'):
+                out.append(c)
+    return out
+
+
+def _style_of(w):
+    try:
+        return w.cget('style') or ('T' + w.winfo_class()[1:])
+    except Exception:
+        return ''
+
+
+for _tname in ('dark', 'light'):
+    theme.set_theme(_tname)
+    pump()
+    _fg = theme.color('fg')
+    _bad = []
+    _n = 0
+    for _w in _input_widgets():
+        _st = _style_of(_w)
+        _v = ttk.Style(root).lookup(_st, 'insertcolor') or ''
+        _n += 1
+        if _v.lower() != _fg.lower():
+            _bad.append((_st, _v, _fg))
+    check(f"{_tname} 主题下所有 ttk 输入框光标色 = 前景色（{_n} 个）",
+          not _bad, str(_bad[:4]))
+
+# 基础样式必须配了（不然默认样式的 Combobox 会漏）
+try:
+    import io as _io
+    _tsrc = _io.open(os.path.join(os.path.dirname(os.path.dirname(
+        os.path.abspath(__file__))), 'gui', 'theme.py'), encoding='utf-8').read()
+    check("theme.py 给基础样式 TEntry 配了 insertcolor",
+          "style.configure('TEntry', insertcolor=" in _tsrc)
+    check("theme.py 给基础样式 TCombobox 配了 insertcolor",
+          "style.configure('TCombobox', insertcolor=" in _tsrc)
+except Exception as _e:
+    check("theme.py 给基础样式配了 insertcolor", False, str(_e))
+
+# 终端 Text 的光标（走 insertbackground，另一条路径）
+theme.set_theme('dark')
+pump()
+check("终端光标色 = 终端文字色",
+      str(app.status_text.cget('insertbackground')).lower()
+      == str(theme.color('terminal_fg')).lower(),
+      f"{app.status_text.cget('insertbackground')} vs {theme.color('terminal_fg')}")
+
+# ⚠️ 恢复主题状态：下面的「终端 tag 颜色随主题切换」断言
+#    期望 before 是**浅色**主题的值（它原本就在 light 状态下取的 before）。
+theme.set_theme('light')
+pump()
+
 # 终端 tag 颜色应随主题变化
 txt = app.status_text
 before = txt.tag_configure('success')['foreground']

@@ -533,6 +533,30 @@ class ThemeManager:
                               ('active', t['btn_hover'])],
                   foreground=[('disabled', t['fg_dim'])])
 
+        # ⚠️⚠️ v5.4.20：**插入光标（插入符）颜色** —— insertcolor
+        #
+        # 现象：深色主题下「IP 地址输入框」的光标**纯黑**，落在 #1D222D 的
+        # 深色底上几乎看不见（实测抓屏：光标像素 (0,0,0)，对比度 1.13:1）；
+        # 浅色主题下同是纯黑、但白底清晰 → 用户反馈「黑色的看都看不清」。
+        #
+        # ⚠️ **ttk::Entry / ttk::Combobox 没有 widget 级的 insertcolor option**
+        #    （实测 `c.configure(insertcolor=...)` 报 unknown option，
+        #      `c.keys()` 里也没有）—— **只能走 style 层**。
+        #
+        # ✅ 实测（抓屏幕 + 逐像素 diff 抓 caret 确认）：
+        #    style.configure('TEntry',    insertcolor=红) → 光标实测 (255,0,0)
+        #    style.configure('TCombobox', insertcolor=绿) → 光标实测 (0,255,0)
+        #    → **insertcolor 在 clam 主题下对 ttk::combobox 确实生效**
+        #
+        # ⚠️ 为什么配在**基础样式**上：
+        #    项目的输入框有四种来源 —— App.TEntry / Drop.TEntry / App.TCombobox
+        #    / 以及**不指定 style 的默认样式**（性能页采样间隔、投屏分辨率、
+        #    基线下拉等 4 处用默认 TCombobox）。
+        #    配在 TEntry / TCombobox 基础样式 → 所有派生样式自动继承，
+        #    不用逐个补（漏一个就又是一个看不见的光标）。
+        style.configure('TEntry', insertcolor=t['fg'])
+        style.configure('TCombobox', insertcolor=t['fg'])
+
         # 输入框聚焦态用 accent 描边（拖拽高亮也复用它）
         style.configure('App.TEntry', fieldbackground=t['bg_elev'],
                         background=t['bg_elev'], foreground=t['fg'],
@@ -551,6 +575,7 @@ class ThemeManager:
 
         style.configure('App.TCombobox', fieldbackground=t['bg_elev'],
                         background=t['bg_elev'], foreground=t['fg'],
+                        insertcolor=t['fg'],
                         bordercolor=t['line'], lightcolor=t['line'],
                         darkcolor=t['line'], arrowcolor=t['fg_muted'],
                         borderwidth=1, padding=(6, 4))
