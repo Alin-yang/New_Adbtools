@@ -1,11 +1,18 @@
 @echo off
 chcp 65001 >nul
-echo ================================
-echo ADB Tool Packaging Script (onedir)
-echo ================================
-REM 默认打 onedir：产物是 dist\ADBTool\ 文件夹，启动不需要解压。
-REM 实测比 onefile 快约 12 秒（onefile 每次启动都要把内嵌 archive 解压到 %TEMP%）。
-REM 需要单个 exe 文件时用 package_onefile.bat。
+echo ================================================================
+echo  ADB Tool 打包脚本（单文件版）
+echo ================================================================
+REM 产出**唯一**的运行文件：dist\ADBTool.exe（双击即用，无需其它文件）
+REM
+REM 之前有三个打包脚本（package.bat 目录版 / package_onefile.bat 单文件版 /
+REM package.ps1 目录版 PowerShell），产物分散在 dist\ADBTool\ 和 dist\ 根下，
+REM 导致「不知道该运行哪个」—— 现在统一成这一个。
+REM
+REM 需要目录版（启动快 12 秒，但必须连 _internal 一起拷）时手动执行：
+REM     python -m PyInstaller ADBTool_onedir.spec --noconfirm --clean
+REM 需要打包自检版时：
+REM     python -m PyInstaller ADBTool_selftest.spec --noconfirm --clean
 
 set "PYTHON=D:\tool\python\python.exe"
 if not exist "%PYTHON%" set "PYTHON=python"
@@ -15,19 +22,20 @@ echo.
 echo Cleaning old build files...
 if exist build rmdir /s /q build
 if exist build_onedir rmdir /s /q build_onedir
-if exist dist rmdir /s /q dist
 if exist dist_onedir rmdir /s /q dist_onedir
+if exist dist\ADBTool rmdir /s /q dist\ADBTool
+if exist dist\ADBTool_selftest rmdir /s /q dist\ADBTool_selftest
 
 echo.
-echo Executing packaging (ADBTool_onedir.spec)...
-"%PYTHON%" -m PyInstaller ADBTool_onedir.spec --noconfirm --clean
+echo Executing packaging (ADBTool.spec)...
+"%PYTHON%" -m PyInstaller ADBTool.spec --noconfirm --clean
 
 echo.
-echo ================================
-echo Packaging completed!
-echo Executable location: dist\ADBTool\ADBTool.exe
-echo NOTE: 分发时请把整个 dist\ADBTool 文件夹一起打包
-echo ================================
+echo ================================================================
+echo  Packaging completed!
+echo  RUN THIS:  dist\ADBTool.exe
+echo  (single file - just double-click it)
+echo ================================================================
 
 echo.
 echo Press any key to open dist folder...

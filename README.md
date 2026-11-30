@@ -1,5 +1,37 @@
 # ADB Tool 综合文档
 
+---
+
+## 快速开始
+
+### ▶ 直接运行（推荐）
+
+```
+dist\ADBTool.exe
+```
+
+**这是整个项目唯一需要运行的 exe** —— 单文件（约 20 MB），双击即用：
+不需要 Python 环境，不需要安装依赖，也不需要连同其它文件一起拷贝。
+
+> 以前 `dist` 下同时存在目录版（`dist\ADBTool\ADBTool.exe`）和单文件版，
+> 两者都能跑，导致「不知道该运行哪个」。现在统一成**只有这一个**。
+
+### 从源码运行（开发用）
+
+```bat
+D://tool//python//python.exe main.py
+```
+
+### 重新打包
+
+```bat
+package.bat
+```
+
+产物依然是唯一的 `dist\ADBTool.exe`。
+
+---
+
 ## 一、项目概述
 
 ### 1.1 项目简介
@@ -61,21 +93,30 @@ New_Adbtools/
 │   ├── test_perf_live_refresh.py        # 性能实时刷新链路（后台线程→UI 队列泵）
 │   ├── test_layout_v4.py                # v4 布局（主题/导航/终端/契约）
 │   ├── test_log_search.py               # 终端搜索/过滤功能测试
-│   ├── measure_layout.py                # 各 Tab 布局宽度量化
-│   ├── screenshot_tabs.py               # 自动截图各 Tab（v3）
-│   ├── screenshot_v4.py                 # v4 自动截图（深/浅 × 面板 + 报告 + 监控中）
-│   ├── probe_device_tab.py              # 容器树宽度溯源
-│   ├── profile_startup.py               # 启动耗时分解
-│   ├── measure_tabs_vertical.py         # 各 Tab 纵向空白量化
-│   └── verify_install_real_device.py    # 真机验证安装判定（需 adb）
-├── ADBTool.spec                 # PyInstaller 打包配置（onefile）
-├── ADBTool_onedir.spec          # PyInstaller 打包配置（onedir，启动更快）
-├── package.bat / package.ps1    # 打包脚本（onedir）
-├── package_onefile.bat          # 打包脚本（单文件 exe）
-├── check.bat                    # 一键检查（lint + 全部单元测试）
-├── run_tool.bat                 # 运行脚本
+│   ├── test_log_highlight.py            # 终端关键字高亮与过滤引擎
+│   ├── test_log_export_filter.py        # 日志导出跟随过滤
+│   ├── test_pkg_manager.py              # 应用管理（预装卸载/可见性修复）
+│   ├── test_connect_state.py            # 连接成功判定（adb devices 为准）
+│   ├── test_perf_report_chart.py        # 性能报告图表
+│   ├── test_perf_baseline_entry.py      # 基线保存/对比
+│   ├── test_perf_cpu_formula.py         # CPU 忙碌率公式
+│   ├── test_perf_scroll_baseline.py     # 性能页滚动与固定区布局
+│   ├── test_diagnostic_package.py       # 一键诊断包
+│   └── screenshot_v4.py                 # v4 自动截图（深/浅 × 面板 + 报告 + 监控中）
+├── dist/
+│   └── ADBTool.exe            # ★ 唯一的运行文件（单文件版，双击即用）
+├── ADBTool.spec               # PyInstaller 打包配置（onefile，默认）
+├── ADBTool_onedir.spec        # PyInstaller 打包配置（onedir，启动快 12s，需整目录拷贝）
+├── ADBTool_selftest.spec      # PyInstaller 打包配置（产物自检用）
+├── package.bat                # 打包脚本（唯一入口，产出 dist\ADBTool.exe）
+├── check.bat                  # 一键检查（lint + 全部单元测试）
+├── run_tool.bat               # 运行脚本
 └── .gitignore
 ```
+
+> 📁 `dist/` 下**只保留** `ADBTool.exe` 一个文件（已由 `.gitignore` 保证：
+> `dist/*` + `!dist/ADBTool.exe`）。其余构建产物（`build/`、目录版、
+> 自检版、截图目录）都是可随时重新生成的中间物，已清理且不入库。
 
 > ⚠️ `.bat` 文件必须是 **GBK 编码** —— cmd.exe 按 ANSI 解码 UTF-8 会把命令行拆散，
 > 导致脚本直接坏掉（emoji 也编不进 GBK）。改完记得转码。
@@ -580,11 +621,23 @@ DEVICE_QUERY_TIMEOUT = 5 # 设备查询超时
 
 ## 七、打包发布
 
-### 7.1 两种打包方式
+### 7.1 打包方式（唯一入口）
 | 脚本 | spec | 产物 | 特点 |
 |---|---|---|---|
-| `package.bat` / `package.ps1` | `ADBTool_onedir.spec` | `dist\ADBTool\` 文件夹 | **启动更快**（不需每次解压），分发要整个文件夹 |
-| `package_onefile.bat` | `ADBTool.spec` | `dist\ADBTool.exe` 单文件 | 分发方便，启动时要把内嵌 archive 解压到 `%TEMP%` |
+| `package.bat` | `ADBTool.spec` | **`dist\ADBTool.exe`** 单文件 | **默认**。分发方便（就一个文件），启动时要把内嵌 archive 解压到 `%TEMP%` |
+
+> 以前有 `package.bat`（目录版）/ `package_onefile.bat`（单文件）/ `package.ps1`
+> （目录版 PowerShell）三个脚本，产物分散在 `dist\ADBTool\` 和 `dist\` 根下，
+> 「不知道该运行哪个」。现在统一成**一个脚本、一个产物**。
+
+需要目录版（启动更快，但分发要整个文件夹）时手动执行：
+```bat
+D://tool//python//python.exe -m PyInstaller ADBTool_onedir.spec --noconfirm --clean
+```
+需要打包产物自检版时：
+```bat
+D://tool//python//python.exe -m PyInstaller ADBTool_selftest.spec --noconfirm --clean
+```
 
 > 实测（1920×1080 机器）：onedir 首帧约 2.2s，onefile 约 3.6s。
 > onefile 首次运行还会被杀软全量扫描，达到 16s。
@@ -599,12 +652,11 @@ DEVICE_QUERY_TIMEOUT = 5 # 设备查询超时
 
 ### 7.3 打包步骤
 ```bat
-:: Windows 批处理
-package.bat              :: onedir（推荐）
-package_onefile.bat      :: 单文件 exe
+:: Windows 批处理（唯一入口）
+package.bat              :: 单文件 exe → dist\ADBTool.exe
 
 :: 或手动
-D://tool//python//python.exe -m PyInstaller ADBTool_onedir.spec --noconfirm --clean
+D://tool//python//python.exe -m PyInstaller ADBTool.spec --noconfirm --clean
 ```
 
 > ⚠️ 必须用 `D://tool//python//python.exe` 打包 —— PATH 里的 python 没有
@@ -685,7 +737,50 @@ adb shell am broadcast -a ADB_INPUT_TEXT --es msg "你好"
 
 ## 十、版本历史
 
-### v5.4.20（当前版本）—— 输入框插入光标颜色修复
+### v5.4.21（当前版本）—— 项目清理 + 唯一运行文件
+
+用户诉求：「清除删除项目里没用的文件，保持项目整洁，
+**保留一个 exe 文件，不然我都不知道到底该运行哪个**」。
+
+#### 清理内容
+
+| 类别 | 删除的东西 | 说明 |
+|---|---|---|
+| 构建产物 | `build/` `build_onedir/` `dist_onedir/` | PyInstaller 中间产物，可重新生成 |
+| 多余产物 | `dist/ADBTool/` `dist/ADBTool_selftest/` `dist/tools/` | 目录版与自检版（`dist` 下**只留** `ADBTool.exe`） |
+| 截图目录 | `tests/_shots_v4` … `_shots_v10` | 布局验证截图，可重新生成 |
+| 一次性探针 | `tests/measure_*.py` `probe_*.py` `profile_startup.py` `screenshot_tabs.py` `shot_*.py` `verify_*.py` | 12 个开发期探针脚本（门禁只用 `test_*.py`） |
+| 过时文档 | `项目审查报告.md` | 2026-11-04 的审查报告，对当前版本已不适用 |
+| 重复脚本 | `package_onefile.bat` `package.ps1` | 功能合并进 `package.bat` |
+
+约 **209 MB** 的构建产物被清除。
+
+#### 保留
+
+- `dist/ADBTool.exe` —— **唯一的运行文件**（v5.4.20，20 MB）
+- `tests/screenshot_v4.py` —— 视觉验证主力工具
+- `tools/lint.py` `tools/update_check_bat.py` —— `check.bat` 门禁依赖
+- `tools/scrcpy/` —— 投屏运行时（13 MB）
+- `design/` —— 深/浅两套原型稿
+
+#### 打包流程统一
+
+```
+以前：  package.bat → dist\ADBTool\ADBTool.exe  （目录版，要连 _internal 一起拷）
+       package_onefile.bat → dist\ADBTool.exe    （单文件）
+       package.ps1 → dist\ADBTool\ADBTool.exe   （目录版，PowerShell）
+
+现在：  package.bat → dist\ADBTool.exe          （唯一脚本，唯一产物）
+```
+
+目录版与自检版仍可手动打（命令写在 README 7.1）。
+
+#### 其它
+
+- `.gitignore` 去重（原文件里 `verify_bl.txt` 等条目重复出现 3 次），
+  截图规则合并为 `tests/_shots*/`
+
+### v5.4.20 —— 输入框插入光标颜色修复
 
 用户反馈：「ip地址输入框光标不够清晰，黑色的看都看不清，
 白色背景下倒是挺清晰」。
@@ -1989,4 +2084,4 @@ GitHub：https://github.com/Alin-yang/New_Adbtools
 ---
 
 **最后更新**: 2026-11-05
-**文档版本**: v5.4.20
+**文档版本**: v5.4.21

@@ -4,13 +4,12 @@ __pycache__/
 *$py.class
 *.so
 .Python
+
+# 构建产物
 build/
-develop-eggs/
-# dist/ 目录下构建产物默认忽略，但保留 exe 供团队直接拉取使用
-dist/*
-!dist/ADBTool.exe
-dist_onedir/
 build_onedir/
+dist_onedir/
+develop-eggs/
 downloads/
 eggs/
 .eggs/
@@ -23,6 +22,11 @@ wheels/
 *.egg-info/
 .installed.cfg
 *.egg
+
+# dist/ 下的构建产物默认忽略，**只保留唯一的运行文件** ADBTool.exe
+# （打包后直接双击它即可，无需其它文件）
+dist/*
+!dist/ADBTool.exe
 
 # PyInstaller
 *.manifest
@@ -57,15 +61,7 @@ history/
 
 # Testing
 .pytest_cache/
-tests/_shots/
-tests/_shots_v4/
-tests/_shots_v5/
-tests/_shots_v6/
-tests/_shots_v7/
-tests/_shots_v8/
-tests/_shots_v9/
-tests/_shots_v10/
-tests/_shots_v*/
+tests/_shots*/
 .coverage
 htmlcov/
 
@@ -98,24 +94,13 @@ celerybeat.pid
 # WorkBuddy 本地数据（记忆目录，不入库）
 .workbuddy/
 
-# ADB Tool 特定文件
-# 调试日志
+# ADB Tool 运行时产生的文件
 logs/
 anr_files/
 screenshots/
 records/
 
-# 临时验证输出（脚本遗留）
-verify_bl.txt
-
-# 临时验证输出（脚本遗留）
-verify_bl.txt
-verify_final.txt
-verify_an.txt
-verify_diag.txt
-vf2.txt
-
-# 临时验证输出（脚本遗留）
+# 一次性验证脚本的输出（脚本已清理，这里保留规则防止复发）
 verify_bl.txt
 verify_final.txt
 verify_an.txt
@@ -130,6 +115,3 @@ scroll_diag.txt
 scroll2.txt
 scroll3.txt
 scroll4.txt
-
-# 布局验证截图（临时）
-tests/_shots_v4/chk_*.png
