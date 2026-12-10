@@ -70,6 +70,9 @@ a = Analysis(
         #    同样是「数据文件带过去了但没被 PYZ 收录」的坑，
         #    漏掉会在运行时才报 "No module named gui.device_picker"。
         'gui.device_picker',
+        # ⚠️ v5.4.22 存储目录下拉浮层（gui/folder_menu.py）—— 同上，必须显式列出来
+        #    漏掉会在运行时才报 "No module named gui.folder_menu"。
+        'gui.folder_menu',
         # ⚠️ v5.4.5 导航图标（gui/nav_icons.py）—— 同上，必须显式列出来
         'gui.nav_icons',
         # ⚠️ v5.4.8 日志错误聚类 + 分析结果窗口

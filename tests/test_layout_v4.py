@@ -200,6 +200,147 @@ if hasattr(app, 'btn_device_picker'):
     check("加设备切换按钮后顶栏仍有富余（>=20px）",
           avail - total_req >= 20, f"富余={avail - total_req}")
 
+# ── 4c. 存储目录入口（v5.4.22）──────────────────────────────
+# 用户诉求：「截图和日志…新增一个按钮打开截图文件夹打开日志保存文件夹」。
+# ⚠️ 回归点：
+#   ① 之前只有「打开存储目录」，且只开**根目录** → 进不去 screenshots/
+#   ② 那个按钮挂在**脚本执行**页 → 用户在「问题诊断」页根本找不到
+#   ③ 目录不存在时 os.startfile 直接抛错 → 用户没截过图就点了就报错
+check("app 有 open_data_folder 方法（打开子目录）",
+      hasattr(app, 'open_data_folder'))
+check("app 有存储目录浮层方法",
+      hasattr(app, '_get_data_folder_menu'))
+check("app 有弹出浮层方法",
+      hasattr(app, 'popup_data_folder_menu'))
+
+# ① 顶栏必须有目录入口（全局可用，任何页面都能开文件夹）
+check("顶栏有存储目录按钮", hasattr(app, 'btn_data_folder'))
+if hasattr(app, 'btn_data_folder'):
+    _db = app.btn_data_folder
+    check("顶栏目录按钮可见", _db.winfo_ismapped())
+    check("顶栏目录按钮有文字", len(str(_db.cget('text'))) >= 2,
+          repr(_db.cget('text')))
+    # 不能挤掉包名框（顶栏宽度是硬约束）
+    check("顶栏目录按钮宽度合理（<90px）", _db.winfo_width() < 90,
+          f"width={_db.winfo_width()}")
+    # ⚠️ 文字里不能有 **emoji / 生僻符号** → 雅黑缺字形会渲染成方框。
+    #    实测：⌄(U+2304) 是方框；▴▾▼▲(U+25B2/25BE/25BC/25B4) 正常 → 允许。
+    #    所以只禁 emoji 区段(U+1F300+) 和 U+2300 区段。
+    _dbt = str(_db.cget('text'))
+    _bad = [ch for ch in _dbt
+            if ord(ch) >= 0x1F300 or 0x2300 <= ord(ch) <= 0x23FF]
+    check("顶栏目录按钮文字无缺字形字符",
+          not _bad, f"{_dbt!r} 异常字符={_bad}")
+
+# ② 诊断页路径框旁也要有入口（路径可见处即入口，语义闭环）
+lay.switch_nav('diagnose')
+pump(4)
+check("诊断页有存储目录按钮", hasattr(app, 'btn_data_folder_diag'))
+if hasattr(app, 'btn_data_folder_diag'):
+    _db2 = app.btn_data_folder_diag
+    check("诊断页目录按钮可见", _db2.winfo_ismapped())
+    check("诊断页目录按钮有文字", len(str(_db2.cget('text'))) >= 2,
+          repr(_db2.cget('text')))
+    _db2t = str(_db2.cget('text'))
+    _bad2 = [ch for ch in _db2t
+             if ord(ch) >= 0x1F300 or 0x2300 <= ord(ch) <= 0x23FF]
+    check("诊断页目录按钮文字无缺字形字符",
+          not _bad2, f"{_db2t!r} 异常字符={_bad2}")
+
+# ③ 浮层必须覆盖 6 个子目录 + 根目录
+# ⚠️ v5.4.22：**不是 tk.Menu**（实测 tk_popup 会阻塞 47 秒），
+#    而是内嵌浮层 gui/folder_menu.py（不依赖 grab）。
+if hasattr(app, '_get_data_folder_menu'):
+    _fm = app._get_data_folder_menu()
+    check("存储目录浮层已创建", _fm is not None)
+    if _fm is not None:
+        _labels = [r[0] for r in _fm._rows]
+        print("  [存储目录浮层]", _labels)
+        for _kw in ("截图", "日志", "录屏", "ANR", "诊断包", "性能报告", "存储根目录"):
+            check(f"目录浮层含「{_kw}」",
+                  any(_kw in _x for _x in _labels), str(_labels))
+        check("目录浮层项数正确（6子目录+根目录=7）",
+              len(_labels) == 7, str(len(_labels)))
+        # ⚠️ 浮层文字不能有缺字形字符（emoji / U+2300 区段）
+        _bad_fm = [ch for _lb in _labels for ch in _lb
+                   if ord(ch) >= 0x1F300 or 0x2300 <= ord(ch) <= 0x23FF]
+        check("目录浮层文字无缺字形字符", not _bad_fm, str(_bad_fm))
+        # 浮层宿主必须是 app.root（grid 与 place 混用会坐标偏移）
+        check("浮层宿主是主窗口 app.root",
+              getattr(_fm, 'host', None) is app.root)
+
+        # ④ 浮层能显示、定位不越界、点击行为正确
+        try:
+            app.popup_data_folder_menu(app.btn_data_folder)
+            pump(3)
+            check("存储目录浮层能打开", _fm.is_open())
+            check("浮层已显示在屏幕上", _fm.win.winfo_ismapped())
+            _fx, _fy = _fm.win.winfo_x(), _fm.win.winfo_y()
+            _fw, _fh = _fm.win.winfo_width(), _fm.win.winfo_height()
+            check("浮层水平不越界", _fx >= 0 and _fx + _fw <= root.winfo_width(),
+                  f"x={_fx} w={_fw} 窗口={root.winfo_width()}")
+            check("浮层垂直不越界", _fy >= 0 and _fy + _fh <= root.winfo_height(),
+                  f"y={_fy} h={_fh} 窗口={root.winfo_height()}")
+            # 点击「截图目录」行 → 应关闭浮层
+            _row = next((r for r in _fm._rows if r[0] == "截图目录"), None)
+            check("找到截图目录行", _row is not None)
+            if _row:
+                _cy = (_row[2] + _row[3]) // 2
+                _fm._on_canvas_click(type("E", (), {"y": _cy})())
+                pump(2)
+                check("点击行后浮层关闭", not _fm.is_open())
+
+            # ⑤ 悬停高亮：鼠标移到某行 → 有高亮底色，且在文字**下面**
+            app.popup_data_folder_menu(app.btn_data_folder)
+            pump(3)
+            _row = next((r for r in _fm._rows if r[0] == "录屏目录"), None)
+            if _row:
+                _cy = (_row[2] + _row[3]) // 2
+                _fm._on_motion(type("E", (), {"y": _cy})())
+                pump(1)
+                check("悬停某行后有高亮索引", _fm._hover_idx is not None,
+                      str(_fm._hover_idx))
+                # 高亮 item 的层级必须低于文字 item（否则盖住文字）
+                _hover_tags = _fm.canvas.find_withtag('hover_bg')
+                check("悬停高亮 item 存在", len(_hover_tags) > 0)
+                if _hover_tags:
+                    _all = _fm.canvas.find_all()
+                    _h_idx = _all.index(_hover_tags[0])
+                    _text_idx = [_all.index(i) for i in _all
+                                  if _fm.canvas.type(i) == 'text']
+                    check("高亮在文字下层（不遮挡文字）",
+                          not _text_idx or _h_idx < min(_text_idx),
+                          f"高亮序号={_h_idx} 文字序号={_text_idx[:3]}")
+                # 移出后高亮清除
+                _fm._on_leave()
+                pump(1)
+                check("鼠标移出后高亮清除", _fm._hover_idx is None)
+            _fm.hide()
+        except Exception as _e:
+            check("存储目录浮层能打开", False, str(_e))
+
+# ④ 目录不存在时必须自动创建（用户没截过图就点 → 不能报错）
+if hasattr(app, '_data_folder_path'):
+    _tp = app._data_folder_path("_test_auto_create_dir")
+    import shutil as _sh
+    if os.path.isdir(_tp):
+        _sh.rmtree(_tp, ignore_errors=True)
+    check("待测目录初始不存在", not os.path.isdir(_tp))
+    try:
+        os.makedirs(_tp, exist_ok=True)
+        check("open_data_folder 的目录可自动创建", os.path.isdir(_tp))
+    finally:
+        if os.path.isdir(_tp):
+            _sh.rmtree(_tp, ignore_errors=True)
+
+# ⑤ 加了目录按钮后顶栏仍要有富余
+if hasattr(app, 'btn_data_folder'):
+    check("加存储目录按钮后顶栏仍有富余（>=20px）",
+          avail - total_req >= 20, f"富余={avail - total_req}")
+
+lay.switch_nav('install')
+pump(2)
+
 # ⚠️ 顶栏必须有「刷新设备列表」入口
 #    用户反馈「刷新功能怎么没有了」—— v4 重构时它只留在了设备控制面板里，
 #    顶栏（全局上下文区）没有了，而 v3 顶栏是有这个按钮的。

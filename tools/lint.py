@@ -27,6 +27,11 @@ TARGETS = [
     'cache_manager.py', 'adaptive_cache.py', 'main.py',
     'gui/layout_modern.py', 'gui/layout_v4.py', 'gui/theme.py',
     'gui/win_render.py', 'gui/device_picker.py', 'gui/nav_icons.py',
+    # ⚠️ v5.4.22：存储目录下拉浮层。
+    #    必须加进来 —— 它通过 `self.app._count_data_folder_files(...)`
+    #    跨模块调用 app.py 的方法，lint 的引用统计只看 TARGETS 里的文件，
+    #    不加 → app.py 里的 `_count_data_folder_files` 会被误判成死代码。
+    'gui/folder_menu.py',
     'modules/screen_mirror.py', 'modules/device_query.py',
     'modules/perf_locator.py', 'modules/perf_parsers.py',
     'modules/perf_collector.py', 'modules/perf_analysis.py',
@@ -260,6 +265,16 @@ def check_background_after(path, src, tree):
                         bg.add(a.id)
                     if isinstance(a, ast.Attribute) and a.attr in funcs:
                         bg.add(a.attr)
+
+    # ⚠️ v5.4.22：**显式豁免清单**（主线程函数）。
+    #    lint 的后台线程判定是**启发式**的：把「被 root.after 引用」的函数
+    #    也算进后台集合。但 root.after 的回调恰恰跑在**主线程** →
+    #    这是误报。
+    #    例：layout_v4._start_prebuild 由 root.after(1500, ...) 触发，
+    #        它建 Tk 控件 + 排下一轮，全都在主线程，调用 after 是安全的。
+    #    真在后台线程的话必须用 app._run_in_ui。
+    MAIN_THREAD_OK = {'_start_prebuild'}
+    bg -= MAIN_THREAD_OK
 
     for name in sorted(bg):
         f = funcs.get(name)

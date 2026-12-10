@@ -4071,8 +4071,14 @@ class ADBToolApp:
                 return
 
             # 设置录制文件路径（使用简单的临时名称，避免前缀问题）
+            # ⚠️ v5.4.22：原先录屏直接落在**根目录**，和抓取的 logcat、
+            #    adb_tool_debug.log 混在一起 → 用户找不到录屏文件，
+            #    「录屏目录」快捷入口也无从指向。
+            #    ✅ 改到独立的 records/ 子目录（与 screenshots/、anr_files/ 同级）。
+            records_dir = os.path.join(user_log_path, "records")
+            os.makedirs(records_dir, exist_ok=True)
             recording_file_name = f"temp_rec_{timestamp_time()}.mp4"
-            self.recording_file_path = os.path.join(user_log_path, recording_file_name)
+            self.recording_file_path = os.path.join(records_dir, recording_file_name)
             
             # 设置状态
             self.recording_active = True
@@ -4155,23 +4161,121 @@ class ADBToolApp:
         except Exception as e:
             self._run_in_ui(lambda: self.update_status(f"清理录制文件出错：{str(e)}", False))
 
-    def open_storage_folder(self):
-        """打开日志截屏录屏存储文件夹"""
+    # ── 存储目录快捷入口（v5.4.22）────────────────────────────
+    # 菜单项定义：(显示名, 子目录相对名, 计数用的扩展名过滤)
+    # ⚠️ 子目录名必须与**实际落盘路径**一致，否则菜单项会指向空目录：
+    #    截图 → screenshots（app.py 截图落盘处）
+    #    日志 → 根目录（抓取的 logcat 与 adb_tool_debug.log 都在根）
+    #    录屏 → records（v5.4.22 修正：原先录屏落在根目录，和日志混在一起）
+    #    ANR → anr_files / 诊断包 → diagnostic / 性能报告 → perf_reports
+    DATA_FOLDER_ITEMS = (
+        ("截图目录", "screenshots", ".png"),
+        ("日志目录", "", ".log"),
+        ("录屏目录", "records", ".mp4"),
+        ("ANR 目录", "anr_files", None),
+        ("诊断包目录", "diagnostic", None),
+        ("性能报告目录", "perf_reports", None),
+    )
+
+    def _data_folder_path(self, subdir=''):
+        """取存储目录下某子目录的绝对路径（subdir='' → 根目录）
+
+        ⚠️ **不在这里读 Tk 控件**：`get_user_defined_log_path` 走的是
+           app 缓存的路径快照（主线程 trace 回调更新），后台线程也安全。
+        """
+        from utils import get_user_defined_log_path
+        base = get_user_defined_log_path(self)
+        return os.path.join(base, subdir) if subdir else base
+
+    def _count_data_folder_files(self, subdir='', ext=None):
+        """统计某存储子目录里的文件数（用于菜单项显示 "(N)"）
+
+        ⚠️ 只数**文件**，不数子目录；ext=None 时数全部文件。
+        ⚠️ 目录不存在 → 0（不是错误：用户可能还没截过图）。
+        """
+        target = self._data_folder_path(subdir)
         try:
-            # 获取用户定义的日志路径
-            from utils import get_user_defined_log_path
-            user_log_path = get_user_defined_log_path(self)
-            
-            # 检查路径是否存在
-            if not os.path.exists(user_log_path):
-                self.update_status(f"存储文件夹不存在：{user_log_path}\n请先执行截图、日志或录屏操作以创建文件夹", False)
-                return
-            
-            # 打开文件夹
-            os.startfile(user_log_path)
-            self.update_status(f"已打开存储文件夹：{user_log_path}", True)
+            if not os.path.isdir(target):
+                return 0
+            count = 0
+            for name in os.listdir(target):
+                full = os.path.join(target, name)
+                if not os.path.isfile(full):
+                    continue
+                if ext is None or name.lower().endswith(ext):
+                    count += 1
+            return count
+        except Exception:
+            return 0
+
+    def open_data_folder(self, subdir='', label=None):
+        """打开存储目录下指定子目录（subdir='' → 根目录）
+
+        ⚠️ **目录不存在时自动创建**：用户没截过图时 `screenshots\\`
+           根本不存在，直接 os.startfile 会抛 FileNotFoundError。
+           这里先 makedirs 再打开 → 点了就有目录，不会报错。
+        """
+        try:
+            target = self._data_folder_path(subdir)
+            os.makedirs(target, exist_ok=True)
+            os.startfile(target)
+            name = label or (os.path.basename(target.rstrip('\\/')) or '存储根目录')
+            self.update_status(f"已打开{name}：{target}", True)
         except Exception as e:
             self.update_status(f"打开文件夹失败：{str(e)}", False)
+
+    def _get_data_folder_menu(self):
+        """获取（或懒创建）「存储目录」浮层
+
+        ⚠️ **为什么不用 tk.Menu**（实测踩坑）：
+           Windows 上 `tk.Menu.tk_popup()` / `post()` 都会进入**嵌套 grab 循环**。
+           最小复现：`tk_popup` 阻塞了 **47 秒**才返回 —— 连 `unpost()` 都不解除
+           grab（必须 `grab_release()`），自动化环境里更会直接超时。
+           → 用 tk.Menu 有「点开后界面卡住」的风险，**不能放在按钮回调里**。
+           ✅ 改用内嵌浮层（gui/folder_menu.py），与 device_picker 同一套思路，
+              不依赖任何 grab。
+        """
+        fm = getattr(self, '_folder_menu', None)
+        if fm is not None:
+            return fm
+
+        from gui.folder_menu import FolderMenu
+        anchor = getattr(self, 'btn_data_folder', None)
+        if anchor is None:
+            anchor = getattr(self, 'btn_data_folder_diag', None)
+        if anchor is None:
+            return None
+
+        # ⚠️ 宿主必须是 **app.root**（主窗口本身）：
+        #    root_frame 内部用 grid 管理列，grid 与 place 混用 → 坐标打架。
+        fm = FolderMenu(self, self._ui_theme, anchor, self.root)
+        self._folder_menu = fm
+        return fm
+
+    def popup_data_folder_menu(self, widget=None):
+        """显示「存储目录」浮层
+
+        ⚠️ 必须在**主线程**调用（Tk 控件操作）。
+        ⚠️ 传了 widget 就以它为锚点（两个入口位置不同），
+           否则用已创建浮层的默认锚点。
+        """
+        try:
+            fm = self._get_data_folder_menu()
+            if fm is None:
+                self.update_status("存储目录入口未就绪", False)
+                return
+            if widget is not None and getattr(fm, 'anchor', None) is not widget:
+                # 换锚点（顶栏按钮 ↔ 诊断页按钮）
+                fm.anchor = widget
+            fm.toggle()
+        except Exception as e:
+            self.update_status(f"打开目录菜单失败：{str(e)}", False)
+
+    def open_storage_folder(self):
+        """打开日志截屏录屏存储文件夹（根目录）"""
+        # ⚠️ v5.4.22：统一走 open_data_folder → 目录不存在时自动创建，
+        #    不再报「请先执行截图、日志或录屏操作以创建文件夹」。
+        self.open_data_folder('', '存储根目录')
 
     def _run_recording(self):
         """实际执行屏幕录制（参考日志抓取的逻辑）"""

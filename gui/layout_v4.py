@@ -487,6 +487,25 @@ class LayoutV4:
         right.pack(side=tk.RIGHT, padx=8)
         self.theme.register(right, 'canvas')
 
+        # ── 存储目录入口（v5.4.22）────────────────────────────
+        #    一个按钮 + 下拉菜单，直接跳到 截图/日志/录屏/ANR 等目录。
+        # ⚠️ **宽度实测**：顶栏可用 1060px，原有控件 req 之和仅 729px，
+        #    余量 331px → 这个按钮**不需要挤占任何现有控件**。
+        #    （记忆里的「顶栏宽度是硬约束」是 v3 时期的约束，
+        #      v4 把终端从右侧竖条改成底部横条后，顶栏宽了 348px。）
+        # ⚠️ 用 pack(RIGHT) 放在最右侧 → 优先级最低，
+        #    即使将来余量吃紧，被挤掉的是它而不是包名框。
+        # ⚠️ 文字里**不放 Unicode 图标**：雅黑缺字形会渲染成方框
+        #    （⌄ 实测是方框，▴▾▼▲ 正常）。
+        #    这里用「目录」两字 —— 浮层是自绘面板，没有下拉箭头。
+        self.app.btn_data_folder = ttk.Button(
+            right, text="目录", style='TopSecondary.TButton', width=4,
+            command=lambda: self.app.popup_data_folder_menu(self.app.btn_data_folder),
+        )
+        self.app.btn_data_folder.pack(side=tk.RIGHT, padx=(0, 6))
+        self._attach_tip(self.app.btn_data_folder,
+                         "打开存储目录（截图 / 日志 / 录屏 / ANR / 诊断包 / 性能报告）")
+
         # ── 刷新设备列表 ─────────────────────────────────────
         # ⚠️ 用**文字「刷新」**而不是 `↻` 图标：
         #    用户反馈「刷新功能怎么没有了」—— 30px 的图标按钮在深色
@@ -657,6 +676,16 @@ class LayoutV4:
         ⚠️ 预构建的面板**只建不 grid**：
            grid 到 workspace 会让多个页面互相盖住（后 grid 的在上）。
            真正切过去时 switch_nav 会补 grid。
+
+        ⚠️⚠️ **整条链在主线程**（v5.4.22 澄清）：
+           ① 调用点是 `root.after(1500, self._start_prebuild)`（见 __init__）
+              → after 回调跑在**主线程**，所以这里 `root.after()` 是安全的。
+           ② `_builder()` 会创建 Tk 控件 → **本来就必须在主线程**。
+           ⚠️ lint 会把 `root.after` 误报成「后台线程调用」——
+              它只看方法名 `_start_prebuild` 带了「prebuild」的语义，
+              实际线程由**调用点**决定。这里保持直接调用，
+              改成 `_run_in_ui` 反而会绕队列、多一层延迟。
+           （若将来改成后台线程触发，必须换成 `app._run_in_ui`。）
         """
         _order = [k for k in self.PANEL_BUILDERS
                   if k != 'install' and k not in self.panels]
@@ -664,6 +693,7 @@ class LayoutV4:
             return
 
         def _build_next(idx):
+            """建一页，然后排下一轮（主线程）"""
             if idx >= len(_order):
                 return
             _key = _order[idx]
@@ -674,9 +704,10 @@ class LayoutV4:
             except Exception:
                 logging.exception("[布局] 预构建面板失败: %s", _key)
             # 下一轮：优先处理用户正在看的页面之外的那个
-            self.app.root.after(200, lambda: _build_next(idx + 1))
+            if idx + 1 < len(_order):
+                self.app.root.after(200, lambda: _build_next(idx + 1))
 
-        self.app.root.after(0, lambda: _build_next(0))
+        _build_next(0)
 
     def switch_nav(self, key):
         """切换导航项（懒加载面板）"""
@@ -1120,15 +1151,6 @@ class LayoutV4:
         _relayout()
         return wrap, flow
 
-    @staticmethod
-    def _group_of(groups, text, method):
-        """按钮属于哪个分组（用于插组间分隔线）"""
-        for gi, (_title, specs) in enumerate(groups):
-            for (t, m, _k) in specs:
-                if t == text and m == method:
-                    return gi
-        return -1
-
     def _content_width(self):
         """内容区可用宽度（构建时容器还没布局时的估算）"""
         try:
@@ -1233,6 +1255,21 @@ class LayoutV4:
             path_row, text="浏览", command=self.app.choose_log_path,
             style='Secondary.TButton', width=0,
         ).pack(side=tk.LEFT)
+
+        # ── 存储目录入口（v5.4.22）────────────────────────────
+        #    路径框旁边就是「打开目录」→ 路径可见处即入口，语义闭环。
+        #    用户改完路径立刻能打开，不用切到别的页面找按钮。
+        # ⚠️ 与顶栏那个「目录 ▾」共用同一份菜单逻辑（app.popup_data_folder_menu），
+        #    两处只是入口不同，菜单内容永远一致。
+        # ⚠️ 先建按钮再 pack：popup 需要按钮自身的屏幕坐标来定位菜单。
+        self.app.btn_data_folder_diag = ttk.Button(
+            path_row, text="目录", width=0, style='Secondary.TButton')
+        self.app.btn_data_folder_diag.configure(
+            command=lambda: self.app.popup_data_folder_menu(
+                self.app.btn_data_folder_diag))
+        self.app.btn_data_folder_diag.pack(side=tk.LEFT, padx=(6, 0))
+        self._attach_tip(self.app.btn_data_folder_diag,
+                         "打开存储目录（截图 / 日志 / 录屏 / ANR / 诊断包 / 性能报告）")
 
         # ⚠️ v5.4.17：**标题一行 + 按钮一行**
         #    原来 4 个分组各占「标题行 + 按钮行」= 8 行，

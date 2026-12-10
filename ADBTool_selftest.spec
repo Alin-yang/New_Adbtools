@@ -50,6 +50,7 @@ a = Analysis(
         'modules.perf_baseline',
         'modules.perf_scenario',
         'gui.device_picker',
+        'gui.folder_menu',
         'gui.nav_icons',
         'modules.log_analyzer',
         'gui.log_analysis_window',
