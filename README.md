@@ -523,6 +523,15 @@ IP 下拉框统一显示 USB 序列号和网络 IP，`build_adb_command_with_dev
 3. 安装后用 `dumpsys package` 查设备上的 `versionCode`，
    若 ≥ APK 的 versionCode → 确认已安装（`utils.verify_install_result`）。
 
+⚠️ **第 3 条要重试，不能只查一次**（v5.4.23）：某些定制 ROM
+（如 TCL Android 11 的 `com.tcl.guard`）上，安装命令会报
+`INSTALL_FAILED_VERIFICATION_FAILURE`，但**包其实已经装上** ——
+被拒的是 packageinstaller 的 `PmStrategy`（准入策略层），
+PackageManager 侧 `Integrity check passed`，会话已提交且**没有被回滚**。
+报错瞬间查设备端还查不到，几十秒后才可见。
+→ 核对改成**最多 4 次、3 秒退避**，并用 `pm list packages` 兜底
+（详见「十、版本历史 → v5.4.23」）。
+
 安装路径也有两条：`adb push` + `pm install`（有真实进度）优先，
 失败回退 `adb install`。**push 后会先探测设备端文件可读性** ——
 部分设备禁止 shell 读取 `/data/local/tmp`，不可读就直接走 `adb install`，
@@ -738,7 +747,49 @@ adb shell am broadcast -a ADB_INPUT_TEXT --es msg "你好"
 
 ## 十、版本历史
 
-### v5.4.22（当前版本）—— 存储目录快捷入口
+### v5.4.23 —— 安装结果核对重试（修 INSTALL_FAILED_VERIFICATION_FAILURE 误报）
+
+#### 事故现象
+
+用户报：装 TCL 定制包（`com.tcl.qiyiguo`）时，
+`pm install` 和 `adb install` **两条路都报**
+`INSTALL_FAILED_VERIFICATION_FAILURE`，工具判定失败，
+但**设备上其实装上了**（`installed=true`、进程存活、Activity 可启动）。
+
+#### 根因（三条日志串起来的证据链）
+
+| 日志 | 含义 |
+|---|---|
+| `PackageManager: Integrity check passed for file:///data/app/vmdl*.tmp` | **签名完整性没问题** |
+| `verifier: PmStrategy begin -- / mAllow=false` | 真正拒绝的是 `com.android.packageinstaller` 的 **PmStrategy**（**准入策略层**，不是签名损坏） |
+| `PackageInstallerSession: Ignoring abandon after commit relinquished control` | 会话**已提交**，策略拦截**没有回滚**安装 |
+
+→ 即：ROM 的「应用准入策略」拒绝了这次安装，
+但 PackageManager 那边**照常把包装上了**。
+
+另已排除：
+- ❌ 不是传输问题（设备端 sha256 与本地一致）
+- ❌ 不是签名方案问题（v1 + v2 签名块都在，Integrity check passed）
+- ❌ 不是包名冲突（设备上原本没有该包）
+- ❌ 不是时间/证书过期（设备时间与本机一致）
+
+#### ⚠️ 为什么旧代码会误报
+
+`verify_install_result()` **只查一次** `dumpsys package <pkg>` 的 versionCode。
+报错瞬间包还没在设备端登记完 → 查不到 → 判定「未安装」→ **误报失败**。
+
+#### 修复
+
+| 项 | 之前 | 之后 |
+|---|---|---|
+| 核对次数 | 1 次 | **最多 4 次**（`INSTALL_VERIFY_RETRIES`） |
+| 重试间隔 | 无 | 3 秒退避（`INSTALL_VERIFY_DELAY`） |
+| 查询策略 | 只有 `dumpsys versionCode` | `dumpsys versionCode` **+** `pm list packages` 兜底 |
+| 失败提示 | 只丢错误码 | `INSTALL_FAILED_VERIFICATION_FAILURE` 附带**可操作建议**（准入策略/签名白名单/包名占用） |
+
+**核对总等待时间 = 4 × 3 = 12 秒**（新配置项，可调）。
+
+### v5.4.22 —— 存储目录快捷入口
 
 用户诉求：「截图和日志或者是其他的，就是新增一个按钮打开截图文件夹
 打开日志保存文件夹，这样就很方便了」。

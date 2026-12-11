@@ -2608,18 +2608,39 @@ class ADBToolApp:
 
             # ⚠️ 命令都"失败"了，但设备端可能其实装成功了（定制 ROM 的坑）
             #    用设备端事实校验：设备上的 versionCode 是否已更新
+            # ⚠️⚠️ **必须带退避重试**（v5.4.23，TCL 实测）：
+            #    TCL ROM 上 `pm install` 报 INSTALL_FAILED_VERIFICATION_FAILURE，
+            #    但安装**其实已完成**（PmStrategy 策略层拦截，没有回滚已提交的会话）。
+            #    报错瞬间查设备状态会**查不到** → 只查一次会误报成失败。
+            #    ✅ 这里最多等 VERIFY_RETRIES * VERIFY_DELAY 秒（默认 4×3=12 秒）。
             self._update_install_status(
                 "命令返回失败，正在核对设备上的实际安装状态..."
+                f"（最多等待 {Config.INSTALL_VERIFY_RETRIES * Config.INSTALL_VERIFY_DELAY} 秒）"
             )
             verified, verify_msg = verify_install_result(
-                apk_path, package_name, target_ip
+                apk_path, package_name, target_ip,
+                retries=Config.INSTALL_VERIFY_RETRIES,
+                retry_delay=Config.INSTALL_VERIFY_DELAY,
             )
             if verified:
                 self._update_install_status(
                     f"核对结果：{verify_msg}（命令返回码不可信，以设备实际状态为准）"
                 )
                 return True, f"安装成功（{verify_msg}；命令返回码异常但实际已安装）"
+
+            # ⚠️ 核对也没通过 → 给出**可操作的**提示，
+            #    别只丢一个错误码让用户干瞪眼。
             last_message = f"{last_message}\n核对设备状态：{verify_msg}"
+            if "VERIFICATION_FAILURE" in (last_message or ""):
+                last_message += (
+                    "\n\n⚠️ 该设备 ROM 的安装策略拦截了本次安装"
+                    "（INSTALL_FAILED_VERIFICATION_FAILURE）。\n"
+                    "   常见于定制电视 ROM 的「应用准入/签名白名单」策略：\n"
+                    "   · 设备可能要求应用使用指定签名（厂商签名）\n"
+                    "   · 或该包名已被系统内置应用占用\n"
+                    "   · 可尝试：改用未被占用的包名重新签名打包，"
+                    "或联系设备厂商确认准入策略"
+                )
 
         return False, last_message
 

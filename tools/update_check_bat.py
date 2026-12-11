@@ -24,6 +24,7 @@ STEPS = [
     ('设备切换与连接状态测试', 'test_device_switch.py'),
     ('安装流程测试', 'test_install_flow.py'),
     ('精简 ROM / 慢设备安装兼容测试', 'test_install_rom_compat.py'),
+    ('安装结果核对重试回归', 'test_install_verify_retry.py'),
     ('异步与线程安全测试', 'test_async_and_fixes.py'),
     ('性能优化测试', 'test_perf_improvements.py'),
     ('性能监控 v4 解析与分析测试', 'test_perf_v4.py'),

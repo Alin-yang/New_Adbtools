@@ -329,18 +329,36 @@ def get_apk_version_code(apk_path: str) -> Optional[int]:
 
 
 def verify_install_result(apk_path: str, package_name: Optional[str],
-                          target_device: Optional[str] = None) -> Tuple[bool, str]:
+                          target_device: Optional[str] = None,
+                          retries: int = 4, retry_delay: float = 2.0) -> Tuple[bool, str]:
     """校验安装是否真的成功（以设备端事实为准，而非命令返回码）
 
     ⚠️ 背景：部分定制 ROM（如 TCL 的 com.tcl.guard）上，`adb install`
-    会输出 "install apk has be enabled from pm by user!" + "Success"，
+    会输出 "install apk has been enabled from pm by user!" + "Success"，
     实际安装成功，但 adb 客户端仍以退出码 1 结束（"Get install_switch_flag: 1"）。
     只看 returncode 会把成功误报成失败。
+
+    ⚠️⚠️ **v5.4.23：核对必须重试，不能只查一次**（TCL 实测踩出来的）：
+       TCL ROM（Android 11 + com.tcl.guard）上，`pm install` / `adb install`
+       会报 `INSTALL_FAILED_VERIFICATION_FAILURE`，但**安装其实已经完成**：
+         - PackageManager 日志：`Integrity check passed for file:///data/app/vmdl*.tmp`
+         - 真正拒绝的是 `com.android.packageinstaller` 的 **PmStrategy**
+           （策略层返回 `mAllow=false`），属于**准入策略**而非签名损坏
+         - PackageInstallerSession：`Ignoring abandon after commit
+           relinquished control` → 会话已提交，拦截**没有回滚**安装
+       实测：报错后立刻查 `pm list packages` → **查不到**；
+             但几十秒后再查 → 包已存在且 `installed=true`、进程可启动。
+
+       → 之前这里只查一次 → **误报成失败**（明明装上了却说失败）。
+       ✅ 改成：多策略查询（versionCode / list packages）+ **退避重试**，
+          最多等 `retries * retry_delay` 秒。
 
     Args:
         apk_path: 本地 APK 路径
         package_name: 包名（为 None 时会尝试从 APK 解析）
         target_device: 目标设备
+        retries: 核对重试次数（每次之间等 retry_delay 秒）
+        retry_delay: 每次重试的间隔秒数
 
     Returns:
         Tuple[bool, str]: (是否已安装成功, 说明文字)
@@ -355,23 +373,63 @@ def verify_install_result(apk_path: str, package_name: Optional[str],
     if not package_name:
         return False, "无法确定包名，无法校验安装结果"
 
-    device_code = get_installed_version_code(package_name, target_device)
-    if device_code is None:
-        return False, f"设备上未找到 {package_name}"
-
     apk_code = get_apk_version_code(apk_path)
 
-    # 设备版本 >= APK 版本 → 安装成功（含同版本重装的情况）
-    if apk_code is None:
-        return True, f"已安装 {package_name}（versionCode={device_code}）"
+    last_detail = ""
+    for attempt in range(max(1, retries)):
+        # ── 策略 1：查 versionCode（最权威，能区分「旧版本还在」）──
+        device_code = get_installed_version_code(package_name, target_device)
+        if device_code is not None:
+            if apk_code is None:
+                return True, f"已安装 {package_name}（versionCode={device_code}）"
+            if device_code >= apk_code:
+                return True, f"已安装 {package_name}（versionCode={device_code}）"
+            last_detail = (
+                f"设备上 {package_name} 的 versionCode={device_code}，"
+                f"低于待装的 {apk_code}，安装未生效"
+            )
+        else:
+            # ── 策略 2：查包列表 ──────────────────────────────
+            #    ⚠️ 有些 ROM 上 `dumpsys package <pkg>` 对刚装的包
+            #    查不到 versionCode，但 `pm list packages` 已经能看到它。
+            if _is_package_listed(package_name, target_device):
+                last_detail = f"设备上已列出 {package_name}（版本号尚未可查）"
+                # 包在列表里但版本号查不到 → 保守起见再等一轮确认
+                if attempt < retries - 1:
+                    time.sleep(retry_delay)
+                    continue
+                return True, last_detail
+            else:
+                last_detail = f"设备上未找到 {package_name}"
 
-    if device_code >= apk_code:
-        return True, f"已安装 {package_name}（versionCode={device_code}）"
+        if attempt < retries - 1:
+            time.sleep(retry_delay)
 
-    return False, (
-        f"设备上 {package_name} 的 versionCode={device_code}，"
-        f"低于待装的 {apk_code}，安装未生效"
-    )
+    return False, last_detail or f"设备上未找到 {package_name}"
+
+
+def _is_package_listed(package_name: str, target_device: Optional[str] = None) -> bool:
+    """检查包是否出现在 `pm list packages` 里
+
+    ⚠️ `pm list packages` **不带版本号**，但能反映「包已登记」。
+       某些 ROM 上 `dumpsys package <pkg>` 对刚装的包查不到 versionCode，
+       这时用它兜底。
+
+    Args:
+        package_name: 包名
+        target_device: 目标设备
+
+    Returns:
+        bool: 包在列表里返回 True
+    """
+    if not package_name:
+        return False
+    cmd = f"adb shell pm list packages {package_name}"
+    out, ok = run_adb_command(cmd, retries=1, timeout=15, target_device=target_device)
+    if not ok or not out:
+        return False
+    # 输出形如 "package:com.tcl.qiyiguo"
+    return f"package:{package_name}" in out
 
 
 def run_adb_command(command: str, retries: int = None, timeout: int = None, target_device: Optional[str] = None) -> Tuple[str, bool]:

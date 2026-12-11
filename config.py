@@ -101,7 +101,7 @@ class Config:
     # v5.2 = 修复精简 ROM / 慢设备上的安装失败（busybox 回退、动态超时、
     #        pm install 心跳、Success 即时判定）
     # v5.3 = 顶栏恢复「刷新」按钮 + 压缩连接/断开按钮宽度 + 修两处失效测试
-    APP_VERSION = "5.4.22"
+    APP_VERSION = "5.4.23"
 
     # 进度条配置
     PROGRESS_BAR_LENGTH = 150
@@ -120,6 +120,20 @@ class Config:
     INSTALL_RETRIES = 2          # 安装失败后的重试次数
     INSTALL_REMOTE_TMP = "/data/local/tmp/_adbtool_install.apk"  # 设备端临时 APK 路径
     INSTALL_HEARTBEAT = 10       # 安装过程无输出时的心跳提示间隔（秒）
+
+    # ⚠️⚠️ 安装后的**状态核对**必须退避重试（v5.4.23，TCL 实测踩出来的）
+    #    TCL ROM（Android 11 + com.tcl.guard）上 `pm install` /
+    #    `adb install` 会报 INSTALL_FAILED_VERIFICATION_FAILURE，
+    #    但安装**其实已经完成** —— PackageManager 报 "Integrity check passed"，
+    #    真正拒绝的是 packageinstaller 的 PmStrategy（准入策略），
+    #    而 PackageInstallerSession 明确说
+    #    "Ignoring abandon after commit relinquished control"
+    #    → 会话已提交，拦截**没有回滚**安装。
+    #    报错瞬间查设备状态查不到，几十秒后才查得到。
+    #    → 只查一次会把成功误报成失败。
+    #    默认 4 次 × 3 秒 = 最多等 12 秒。
+    INSTALL_VERIFY_RETRIES = 4   # 状态核对的重试次数
+    INSTALL_VERIFY_DELAY = 3     # 每次核对之间的间隔（秒）
 
     # ⚠️ 安装超时必须**按文件大小动态估算**，固定值在慢设备上必然超时。
     #    实测康佳电视（Android 5.1.1，CPU/存储都慢）：
